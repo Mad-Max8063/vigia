@@ -290,15 +290,15 @@ export function TacticalMap({
     const rainMm = activePoint?.rain_mm ?? 0;
     const gustKmh = activePoint?.gusts_kmh ?? windSpeedKmh;
 
-    // Rampa y umbral ajustados para que siempre sea claramente visible en modo Simulación
+    // Calibración realista: día seco = ecos débiles azul/verde translúcidos; lluvia fuerte = rojo/magenta/blanco
     const intensityBoost =
-      rainMm >= 8
-        ? 0.36
-        : rainMm >= 2
-          ? 0.28
+      rainMm >= 10
+        ? 0.34
+        : rainMm >= 3
+          ? 0.22
           : rainMm > 0.2
-            ? 0.22
-            : 0.16 + (cloudPct / 100) * 0.14;
+            ? 0.12
+            : 0.02 + (cloudPct / 100) * 0.08;
 
     const bearingDeg = CARDINAL_TO_BEARING_DEG[windDirection] ?? 45;
     const rad = ((bearingDeg - 90) * Math.PI) / 180;
@@ -342,13 +342,13 @@ export function TacticalMap({
 
     // Rampa cromática oficial estilo SMN / SINARAME ZH MAX [dBZ]
     const dbzColor = (val: number): [number, number, number, number] => {
-      if (val < 0.34) return [0, 0, 0, 0];
-      if (val < 0.44) return [30, 110, 184, 150]; // 10-20 dBZ azul
-      if (val < 0.53) return [34, 148, 72, 185]; // 20-30 dBZ verde
-      if (val < 0.61) return [196, 190, 45, 208]; // 30-40 dBZ amarillo
-      if (val < 0.69) return [214, 58, 42, 222]; // 40-50 dBZ rojo
-      if (val < 0.77) return [178, 36, 148, 232]; // 50-58 dBZ magenta
-      return [224, 242, 254, 245]; // 58+ dBZ extremo
+      if (val < 0.36) return [0, 0, 0, 0];
+      if (val < 0.49) return [30, 110, 184, 128]; // 10-20 dBZ azul
+      if (val < 0.60) return [34, 148, 72, 160]; // 20-30 dBZ verde
+      if (val < 0.70) return [196, 190, 45, 188]; // 30-40 dBZ amarillo
+      if (val < 0.79) return [214, 58, 42, 208]; // 40-50 dBZ rojo
+      if (val < 0.88) return [178, 36, 148, 224]; // 50-58 dBZ magenta
+      return [224, 242, 254, 238]; // 58+ dBZ extremo
     };
 
     let rafId = 0;
@@ -386,7 +386,7 @@ export function TacticalMap({
 
           const field = fbm(px * 0.052 - ox, py * 0.052 - oy);
           const edgeFade = Math.max(0, 1 - Math.pow(dist / 0.94, 3.5));
-          const val = (field + intensityBoost - 0.04) * edgeFade + (1 - dist) * 0.1;
+          const val = (field + intensityBoost - 0.12) * edgeFade + (1 - dist) * 0.07;
           const [r, g, b, a] = dbzColor(val);
           data[idx] = r;
           data[idx + 1] = g;
