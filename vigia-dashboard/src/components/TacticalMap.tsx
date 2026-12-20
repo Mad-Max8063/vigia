@@ -10,6 +10,7 @@ import type {
 export interface LayerToggleState {
   radar_live: boolean;
   clouds: boolean;
+  simulation: boolean;
   lightning: boolean;
   air_quality_smoke: boolean;
   public_cameras: boolean;
@@ -77,6 +78,12 @@ const LAYER_META: {
     key: 'clouds',
     label: 'Nubes',
     activeClass: 'border-[#CBD5E1]/60 bg-[#CBD5E1]/15 text-[#F8FAFC]',
+  },
+  {
+    key: 'simulation',
+    label: 'Simulación',
+    activeClass:
+      'border-[#A855F7]/65 bg-[#A855F7]/18 text-[#E9D5FF] shadow-[0_0_16px_rgba(168,85,247,0.28)]',
   },
   {
     key: 'lightning',
@@ -156,6 +163,7 @@ export function TacticalMap({
   const [activeLayers, setActiveLayers] = useState<LayerToggleState>({
     radar_live: layers.radar_live.active,
     clouds: true,
+    simulation: false,
     lightning: layers.lightning.active,
     air_quality_smoke: layers.air_quality_smoke.active,
     public_cameras: layers.public_cameras.active,
@@ -248,14 +256,27 @@ export function TacticalMap({
     };
   }, []);
 
-  // Simulador visual de advección de nubes (canvas 60fps en modo proyección +1h..+6h)
+  // Sincronizar capa Simulación con el switch LIVE / +1h..+6h
+  useEffect(() => {
+    if (forecastOffsetHours === 0) {
+      setActiveLayers((prev) =>
+        prev.simulation ? { ...prev, simulation: false } : prev
+      );
+    } else {
+      setActiveLayers((prev) =>
+        prev.simulation ? prev : { ...prev, simulation: true }
+      );
+    }
+  }, [forecastOffsetHours]);
+
+  // Simulador visual de advección de nubes (reemplaza capas reales cuando Simulación está activa)
   useEffect(() => {
     const canvas = simCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    if (forecastOffsetHours === 0 || !activeLayers.clouds) {
+    if (!activeLayers.simulation) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
@@ -375,7 +396,7 @@ export function TacticalMap({
     return () => window.cancelAnimationFrame(rafId);
   }, [
     forecastOffsetHours,
-    activeLayers.clouds,
+    activeLayers.simulation,
     forecastNext6h,
     windDirection,
     windSpeedKmh,
@@ -400,7 +421,7 @@ export function TacticalMap({
       cloudsLayerRef.current = null;
     }
 
-    if (!activeLayers.clouds) return;
+    if (!activeLayers.clouds || activeLayers.simulation) return;
 
     const cloudTileUrl =
       'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png';
@@ -412,7 +433,7 @@ export function TacticalMap({
       className: 'vigia-clouds-layer',
       attribution: 'NASA GIBS GOES-East IR',
     }).addTo(map);
-  }, [activeLayers.clouds]);
+  }, [activeLayers.clouds, activeLayers.simulation]);
 
   // Actualizar tile layer de RainViewer según toggle y frame actual
   useEffect(() => {
@@ -424,7 +445,7 @@ export function TacticalMap({
       radarLayerRef.current = null;
     }
 
-    if (!activeLayers.radar_live || !radarFrames.length) return;
+    if (!activeLayers.radar_live || activeLayers.simulation || !radarFrames.length) return;
     const safeIdx = Math.max(0, Math.min(radarFrames.length - 1, frameIndex));
     const frame = radarFrames[safeIdx];
     const tileUrl = `${radarHost}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`;
@@ -435,7 +456,7 @@ export function TacticalMap({
       maxNativeZoom: 7,
       maxZoom: 15,
     }).addTo(map);
-  }, [activeLayers.radar_live, radarFrames, frameIndex, radarHost]);
+  }, [activeLayers.radar_live, activeLayers.simulation, radarFrames, frameIndex, radarHost]);
 
   // Dibujar zona, anillos de alcance, humo, rayos y cámaras públicas
   useEffect(() => {
@@ -579,7 +600,28 @@ export function TacticalMap({
   ]);
 
   function toggleLayer(key: keyof LayerToggleState) {
-    setActiveLayers((prev) => ({ ...prev, [key]: !prev[key] }));
+    if (key === 'simulation') {
+      const nextSim = !activeLayers.simulation;
+      setActiveLayers((prev) => ({ ...prev, simulation: nextSim }));
+      if (nextSim && forecastOffsetHours === 0) {
+        setIsPlaying(false);
+        onForecastOffsetChange(1);
+      } else if (!nextSim && forecastOffsetHours > 0) {
+        onForecastOffsetChange(0);
+      }
+      return;
+    }
+
+    setActiveLayers((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      if ((key === 'radar_live' || key === 'clouds') && next[key]) {
+        next.simulation = false;
+      }
+      return next;
+    });
+    if ((key === 'radar_live' || key === 'clouds') && forecastOffsetHours > 0) {
+      onForecastOffsetChange(0);
+    }
   }
 
   return (
@@ -591,13 +633,11 @@ export function TacticalMap({
           className="h-full min-h-[380px] w-full lg:min-h-[468px]"
         />
 
-        {/* Canvas de simulación visual de nubes + líneas de viento (solo en modo proyección) */}
+        {/* Canvas de simulación visual de nubes + líneas de viento (solo cuando Simulación está seleccionada) */}
         <canvas
           ref={simCanvasRef}
           className={`pointer-events-none absolute inset-0 z-[360] h-full w-full transition-opacity duration-300 ${
-            forecastOffsetHours > 0 && activeLayers.clouds
-              ? 'opacity-100'
-              : 'opacity-0'
+            activeLayers.simulation ? 'opacity-100' : 'opacity-0'
           }`}
           aria-hidden="true"
         />
@@ -655,8 +695,8 @@ export function TacticalMap({
             </span>
             <span className="mx-1.5 text-[#475569]">·</span>
             <span className="text-[#94A3B8]">
-              {forecastOffsetHours > 0
-                ? `Simulación +${forecastOffsetHours}h · viento ${windDirection} ${windSpeedKmh} km/h`
+              {activeLayers.simulation
+                ? `Simulación +${Math.max(1, forecastOffsetHours)}h · viento ${windDirection} ${windSpeedKmh} km/h`
                 : radarStatus === 'live'
                   ? `RainViewer (${radarFrames.length} frames)`
                   : radarStatus === 'loading'
