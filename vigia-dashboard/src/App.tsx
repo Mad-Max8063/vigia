@@ -391,6 +391,7 @@ export function App() {
             windSpeedKmh={vars.estimated_gusts.value}
             forecastOffsetHours={forecastOffsetHours}
             onForecastOffsetChange={setForecastOffsetHours}
+            forecastNext6h={forecast6h}
           />
 
           <aside className="flex flex-col gap-4">

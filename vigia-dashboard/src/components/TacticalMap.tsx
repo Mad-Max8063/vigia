@@ -1,6 +1,11 @@
 import L from 'leaflet';
 import { useEffect, useRef, useState } from 'react';
-import type { MapLayers, PublicCameraPin, ZoneName } from '../types/weather';
+import type {
+  HourlyForecastPoint,
+  MapLayers,
+  PublicCameraPin,
+  ZoneName,
+} from '../types/weather';
 
 export interface LayerToggleState {
   radar_live: boolean;
@@ -54,6 +59,7 @@ interface TacticalMapProps {
   windSpeedKmh: number;
   forecastOffsetHours: number;
   onForecastOffsetChange: (hours: number) => void;
+  forecastNext6h?: HourlyForecastPoint[];
 }
 
 const LAYER_META: {
@@ -138,8 +144,10 @@ export function TacticalMap({
   windSpeedKmh,
   forecastOffsetHours,
   onForecastOffsetChange,
+  forecastNext6h = [],
 }: TacticalMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const cloudsLayerRef = useRef<L.TileLayer | null>(null);
   const radarLayerRef = useRef<L.TileLayer | null>(null);
@@ -239,6 +247,139 @@ export function TacticalMap({
       window.clearInterval(refreshTimer);
     };
   }, []);
+
+  // Simulador visual de advección de nubes (canvas 60fps en modo proyección +1h..+6h)
+  useEffect(() => {
+    const canvas = simCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (forecastOffsetHours === 0 || !activeLayers.clouds) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    const ptIdx = Math.min(
+      Math.max(0, forecastOffsetHours),
+      Math.max(0, forecastNext6h.length - 1)
+    );
+    const activePoint = forecastNext6h[ptIdx];
+    const cloudPct = activePoint?.cloud_cover_pct ?? 50;
+    const rainMm = activePoint?.rain_mm ?? 0;
+    const gustKmh = activePoint?.gusts_kmh ?? windSpeedKmh;
+
+    // Bearing de movimiento (hacia donde empuja el viento)
+    const bearingDeg = CARDINAL_TO_BEARING_DEG[windDirection] ?? 45;
+    const rad = ((bearingDeg - 90) * Math.PI) / 180;
+    const speedPx = Math.max(0.35, (gustKmh / 25) * 0.95);
+    const vx = Math.cos(rad) * speedPx;
+    const vy = Math.sin(rad) * speedPx;
+
+    // Semilla determinística para bancos de nubes estables y suaves
+    const blobCount = Math.max(8, Math.round(10 + (cloudPct / 100) * 18));
+    const blobs = Array.from({ length: blobCount }, (_, i) => {
+      const seedA = Math.sin((i + 1) * 12.9898) * 43758.5453;
+      const seedB = Math.sin((i + 1) * 78.233) * 43758.5453;
+      const rx = seedA - Math.floor(seedA);
+      const ry = seedB - Math.floor(seedB);
+      return {
+        x: rx,
+        y: ry,
+        radius: 65 + (i % 5) * 28,
+        alpha: (0.14 + (cloudPct / 100) * 0.24) * (0.75 + (i % 3) * 0.15),
+        convective: rainMm > 0.3 && i % 4 === 0,
+      };
+    });
+
+    let rafId = 0;
+    let driftX = forecastOffsetHours * 38 * Math.cos(rad);
+    let driftY = forecastOffsetHours * 38 * Math.sin(rad);
+
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (canvas.width !== rect.width || canvas.height !== rect.height) {
+        canvas.width = Math.max(1, Math.floor(rect.width));
+        canvas.height = Math.max(1, Math.floor(rect.height));
+      }
+    };
+
+    const draw = () => {
+      resize();
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      driftX += vx;
+      driftY += vy;
+
+      for (const blob of blobs) {
+        const margin = blob.radius;
+        const spanW = w + margin * 2;
+        const spanH = h + margin * 2;
+        const px =
+          (((blob.x * spanW + driftX) % spanW) + spanW) % spanW - margin;
+        const py =
+          (((blob.y * spanH + driftY) % spanH) + spanH) % spanH - margin;
+
+        const grad = ctx.createRadialGradient(
+          px,
+          py,
+          blob.radius * 0.12,
+          px,
+          py,
+          blob.radius
+        );
+        if (blob.convective) {
+          grad.addColorStop(
+            0,
+            rainMm >= 5
+              ? `rgba(249, 115, 22, ${blob.alpha * 1.1})`
+              : `rgba(56, 189, 248, ${blob.alpha * 1.15})`
+          );
+          grad.addColorStop(0.55, `rgba(148, 163, 184, ${blob.alpha * 0.55})`);
+          grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        } else {
+          grad.addColorStop(0, `rgba(226, 232, 240, ${blob.alpha})`);
+          grad.addColorStop(0.55, `rgba(148, 163, 184, ${blob.alpha * 0.45})`);
+          grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+        }
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(px, py, blob.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Líneas sutiles de flujo de viento
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 6; i++) {
+        const sx =
+          (((i * 0.19 * w + driftX * 1.8) % (w + 80)) + (w + 80)) % (w + 80) -
+          40;
+        const sy =
+          (((i * 0.16 * h + 40 + driftY * 1.8) % (h + 80)) + (h + 80)) %
+            (h + 80) -
+          40;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + Math.cos(rad) * 32, sy + Math.sin(rad) * 32);
+        ctx.stroke();
+      }
+
+      rafId = window.requestAnimationFrame(draw);
+    };
+
+    rafId = window.requestAnimationFrame(draw);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    forecastOffsetHours,
+    activeLayers.clouds,
+    forecastNext6h,
+    windDirection,
+    windSpeedKmh,
+  ]);
 
   // Reproducción automática del timeline de radar
   useEffect(() => {
@@ -450,6 +591,17 @@ export function TacticalMap({
           className="h-full min-h-[380px] w-full lg:min-h-[468px]"
         />
 
+        {/* Canvas de simulación visual de nubes + líneas de viento (solo en modo proyección) */}
+        <canvas
+          ref={simCanvasRef}
+          className={`pointer-events-none absolute inset-0 z-[360] h-full w-full transition-opacity duration-300 ${
+            forecastOffsetHours > 0 && activeLayers.clouds
+              ? 'opacity-100'
+              : 'opacity-0'
+          }`}
+          aria-hidden="true"
+        />
+
         {/* Toolbar flotante de capas + Vista 3D */}
         <div className="pointer-events-none absolute top-3 right-3 left-3 z-[500] flex flex-wrap items-center justify-between gap-2">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 p-1.5 backdrop-blur-md">
@@ -503,11 +655,13 @@ export function TacticalMap({
             </span>
             <span className="mx-1.5 text-[#475569]">·</span>
             <span className="text-[#94A3B8]">
-              {radarStatus === 'live'
-                ? `RainViewer (${radarFrames.length} frames)`
-                : radarStatus === 'loading'
-                  ? 'Cargando radar…'
-                  : 'Radar no disponible'}
+              {forecastOffsetHours > 0
+                ? `Simulación +${forecastOffsetHours}h · viento ${windDirection} ${windSpeedKmh} km/h`
+                : radarStatus === 'live'
+                  ? `RainViewer (${radarFrames.length} frames)`
+                  : radarStatus === 'loading'
+                    ? 'Cargando radar…'
+                    : 'Radar no disponible'}
             </span>
           </div>
         </div>
