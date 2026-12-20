@@ -269,10 +269,11 @@ export function TacticalMap({
     }
   }, [forecastOffsetHours]);
 
-  // Simulador visual estilo SINARAME ZH MAX [dBZ] (campo continuo orgánico + escala oficial)
+  // Simulador visual georreferenciado estilo SINARAME ZH MAX [dBZ] (acompaña pan y zoom de Leaflet al píxel)
   useEffect(() => {
     const canvas = simCanvasRef.current;
-    if (!canvas) return;
+    const map = mapRef.current;
+    if (!canvas || !map) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -306,18 +307,23 @@ export function TacticalMap({
     const vx = Math.cos(rad) * speed;
     const vy = Math.sin(rad) * speed;
 
-    // Buffer de baja resolución para render suave a 60 FPS
-    const bw = 156;
-    const bh = 96;
+    // Radio real del radar SINARAME sobre el terreno (80 km alrededor del centro de zona)
+    const radarRadiusKm = 80;
+    const dLat = radarRadiusKm / 111.32;
+    const dLon = radarRadiusKm / (111.32 * Math.cos((lat * Math.PI) / 180));
+    const nwLatLng = L.latLng(lat + dLat, lon - dLon);
+    const seLatLng = L.latLng(lat - dLat, lon + dLon);
+
+    // Buffer cuadrado offscreen para el disco de radar georreferenciado
+    const size = 148;
     const offscreen = document.createElement('canvas');
-    offscreen.width = bw;
-    offscreen.height = bh;
+    offscreen.width = size;
+    offscreen.height = size;
     const octx = offscreen.getContext('2d');
     if (!octx) return;
-    const img = octx.createImageData(bw, bh);
+    const img = octx.createImageData(size, size);
     const data = img.data;
 
-    // Pseudo-ruido rápido y orgánico para ecos convectivos
     const hash = (x: number, y: number): number => {
       const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
       return n - Math.floor(n);
@@ -340,7 +346,6 @@ export function TacticalMap({
       0.3 * vnoise(x * 2.1 + 3.7, y * 2.1 + 1.3) +
       0.15 * vnoise(x * 4.2 + 9.1, y * 4.2 + 5.2);
 
-    // Rampa cromática oficial estilo SMN / SINARAME ZH MAX [dBZ]
     const dbzColor = (val: number): [number, number, number, number] => {
       if (val < 0.36) return [0, 0, 0, 0];
       if (val < 0.49) return [30, 110, 184, 128]; // 10-20 dBZ azul
@@ -366,26 +371,25 @@ export function TacticalMap({
       resize();
       const w = canvas.width;
       const h = canvas.height;
-      t += 0.45;
+      t += 0.42;
 
       const ox = t * vx;
       const oy = t * vy;
 
-      // Generar campo continuo dentro del disco de radar
-      for (let py = 0; py < bh; py++) {
-        const ny = (py / bh - 0.5) * 2;
-        for (let px = 0; px < bw; px++) {
-          const nx = (px / bw - 0.5) * 2;
-          const dist = Math.sqrt(nx * nx * 1.15 + ny * ny);
-          const idx = (py * bw + px) * 4;
+      for (let py = 0; py < size; py++) {
+        const ny = (py / size - 0.5) * 2;
+        for (let px = 0; px < size; px++) {
+          const nx = (px / size - 0.5) * 2;
+          const dist = Math.sqrt(nx * nx + ny * ny);
+          const idx = (py * size + px) * 4;
 
-          if (dist > 0.94) {
+          if (dist > 0.98) {
             data[idx + 3] = 0;
             continue;
           }
 
-          const field = fbm(px * 0.052 - ox, py * 0.052 - oy);
-          const edgeFade = Math.max(0, 1 - Math.pow(dist / 0.94, 3.5));
+          const field = fbm(px * 0.055 - ox, py * 0.055 - oy);
+          const edgeFade = Math.max(0, 1 - Math.pow(dist / 0.98, 4));
           const val = (field + intensityBoost - 0.12) * edgeFade + (1 - dist) * 0.07;
           const [r, g, b, a] = dbzColor(val);
           data[idx] = r;
@@ -396,25 +400,32 @@ export function TacticalMap({
       }
       octx.putImageData(img, 0, 0);
 
+      // Proyectar el disco de radar en las coordenadas exactas actuales de Leaflet
+      const nwPt = map.latLngToContainerPoint(nwLatLng);
+      const sePt = map.latLngToContainerPoint(seLatLng);
+      const drawX = nwPt.x;
+      const drawY = nwPt.y;
+      const drawW = sePt.x - nwPt.x;
+      const drawH = sePt.y - nwPt.y;
+      const cx = drawX + drawW / 2;
+      const cy = drawY + drawH / 2;
+
       ctx.clearRect(0, 0, w, h);
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(offscreen, 0, 0, w, h);
+      ctx.drawImage(offscreen, drawX, drawY, drawW, drawH);
 
-      // Anillo exterior estilo SINARAME
-      const rx = w * 0.44;
-      const ry = h * 0.47;
+      // Anillos georreferenciados (80 km y 40 km)
       ctx.save();
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.48)';
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.5)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.ellipse(w / 2, h / 2, rx, ry, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy, drawW / 2, drawH / 2, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Anillo interno de referencia
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.16)';
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.2)';
       ctx.setLineDash([4, 6]);
       ctx.beginPath();
-      ctx.ellipse(w / 2, h / 2, rx * 0.5, ry * 0.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy, drawW / 4, drawH / 4, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
 
@@ -424,6 +435,8 @@ export function TacticalMap({
     rafId = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(rafId);
   }, [
+    lat,
+    lon,
     forecastOffsetHours,
     activeLayers.simulation,
     forecastNext6h,
