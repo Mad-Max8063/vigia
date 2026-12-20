@@ -32,7 +32,9 @@ function buildGodsEyeUrl(
   lon: number,
   layers: LayerToggleState
 ): string {
+  // God's Eye View lee la vista y capas desde el hash (#v=2&...), no query string (?...)
   const params = new URLSearchParams({
+    v: '2',
     lat: lat.toFixed(4),
     lon: lon.toFixed(4),
     alt: '35000', // ~35 km de altura para ver todo el corredor AMBA
@@ -40,7 +42,7 @@ function buildGodsEyeUrl(
   if (layers.radar_live) params.set('radar', '1');
   if (layers.lightning) params.set('lightning', '1');
   if (layers.public_cameras) params.set('cams', '1');
-  return `${GODS_EYE_BASE_URL}/?${params.toString()}`;
+  return `${GODS_EYE_BASE_URL}/#${params.toString()}`;
 }
 
 interface TacticalMapProps {
