@@ -71,6 +71,12 @@ input[type="range"].vigia-scrubber::-moz-range-thumb {
   filter: invert(1) hue-rotate(190deg) brightness(0.78) contrast(1.15) saturate(0.5);
 }
 
+/* Nubes satelitales GOES-East IR (NASA GIBS): el fondo oscuro se vuelve transparente */
+.vigia-clouds-layer {
+  mix-blend-mode: screen;
+  filter: contrast(1.15) saturate(0.3);
+}
+
 .leaflet-control-attribution {
   background: rgba(11, 17, 32, 0.72) !important;
   color: #64748b !important;

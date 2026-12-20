@@ -4,6 +4,7 @@ import type { MapLayers, PublicCameraPin, ZoneName } from '../types/weather';
 
 export interface LayerToggleState {
   radar_live: boolean;
+  clouds: boolean;
   lightning: boolean;
   air_quality_smoke: boolean;
   public_cameras: boolean;
@@ -63,6 +64,11 @@ const LAYER_META: {
       'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#38BDF8] shadow-[0_0_16px_rgba(56,189,248,0.22)]',
   },
   {
+    key: 'clouds',
+    label: 'Nubes',
+    activeClass: 'border-[#CBD5E1]/60 bg-[#CBD5E1]/15 text-[#F8FAFC]',
+  },
+  {
     key: 'lightning',
     label: 'Rayos',
     activeClass: 'border-[#F59E0B]/60 bg-[#F59E0B]/15 text-[#F59E0B]',
@@ -98,11 +104,13 @@ function formatFrameLabel(
 export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const cloudsLayerRef = useRef<L.TileLayer | null>(null);
   const radarLayerRef = useRef<L.TileLayer | null>(null);
   const overlayGroupRef = useRef<L.LayerGroup | null>(null);
 
   const [activeLayers, setActiveLayers] = useState<LayerToggleState>({
     radar_live: layers.radar_live.active,
+    clouds: true,
     lightning: layers.lightning.active,
     air_quality_smoke: layers.air_quality_smoke.active,
     public_cameras: layers.public_cameras.active,
@@ -149,6 +157,7 @@ export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
     return () => {
       map.remove();
       mapRef.current = null;
+      cloudsLayerRef.current = null;
       radarLayerRef.current = null;
       overlayGroupRef.current = null;
     };
@@ -172,10 +181,12 @@ export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = (await resp.json()) as RainViewerResponse;
         const past = data.radar?.past ?? [];
-        if (!past.length) throw new Error('Sin frames de radar');
+        if (!past.length) {
+          throw new Error('Sin frames de radar');
+        }
         setRadarHost(data.host || 'https://tilecache.rainviewer.com');
         setRadarFrames(past);
-        setFrameIndex(past.length - 1);
+        setFrameIndex(Math.max(0, past.length - 1));
         setRadarStatus('live');
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -200,6 +211,30 @@ export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
     }, 650);
     return () => window.clearInterval(timer);
   }, [isPlaying, radarFrames.length]);
+
+  // Actualizar capa de nubes satelitales reales GOES-East IR (NASA GIBS, gratis sin API key)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (cloudsLayerRef.current) {
+      map.removeLayer(cloudsLayerRef.current);
+      cloudsLayerRef.current = null;
+    }
+
+    if (!activeLayers.clouds) return;
+
+    const cloudTileUrl =
+      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png';
+    cloudsLayerRef.current = L.tileLayer(cloudTileUrl, {
+      opacity: 0.52,
+      zIndex: 350,
+      maxNativeZoom: 6,
+      maxZoom: 15,
+      className: 'vigia-clouds-layer',
+      attribution: 'NASA GIBS GOES-East IR',
+    }).addTo(map);
+  }, [activeLayers.clouds]);
 
   // Actualizar tile layer de RainViewer según toggle y frame actual
   useEffect(() => {
