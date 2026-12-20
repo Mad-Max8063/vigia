@@ -290,20 +290,19 @@ export function TacticalMap({
     const rainMm = activePoint?.rain_mm ?? 0;
     const gustKmh = activePoint?.gusts_kmh ?? windSpeedKmh;
 
-    // Intensidad base realista (si no hay lluvia ahora pero el usuario explora Simulación,
-    // muestra estructura débil azul/verde de nubosidad convectiva; si hay lluvia sube a rojo/magenta)
+    // Rampa y umbral ajustados para que siempre sea claramente visible en modo Simulación
     const intensityBoost =
       rainMm >= 8
-        ? 0.42
+        ? 0.36
         : rainMm >= 2
           ? 0.28
           : rainMm > 0.2
-            ? 0.16
-            : Math.max(0.04, (cloudPct / 100) * 0.18);
+            ? 0.22
+            : 0.16 + (cloudPct / 100) * 0.14;
 
     const bearingDeg = CARDINAL_TO_BEARING_DEG[windDirection] ?? 45;
     const rad = ((bearingDeg - 90) * Math.PI) / 180;
-    const speed = Math.max(0.012, (gustKmh / 40) * 0.02);
+    const speed = Math.max(0.03, (gustKmh / 28) * 0.045);
     const vx = Math.cos(rad) * speed;
     const vy = Math.sin(rad) * speed;
 
@@ -343,17 +342,17 @@ export function TacticalMap({
 
     // Rampa cromática oficial estilo SMN / SINARAME ZH MAX [dBZ]
     const dbzColor = (val: number): [number, number, number, number] => {
-      if (val < 0.36) return [0, 0, 0, 0];
-      if (val < 0.48) return [30, 110, 184, 155]; // 10-20 dBZ azul
-      if (val < 0.58) return [34, 148, 72, 185]; // 20-30 dBZ verde
-      if (val < 0.67) return [196, 190, 45, 205]; // 30-40 dBZ amarillo
-      if (val < 0.76) return [214, 58, 42, 220]; // 40-50 dBZ rojo
-      if (val < 0.85) return [178, 36, 148, 232]; // 50-58 dBZ magenta
-      return [224, 242, 254, 242]; // 58+ dBZ extremo
+      if (val < 0.34) return [0, 0, 0, 0];
+      if (val < 0.44) return [30, 110, 184, 150]; // 10-20 dBZ azul
+      if (val < 0.53) return [34, 148, 72, 185]; // 20-30 dBZ verde
+      if (val < 0.61) return [196, 190, 45, 208]; // 30-40 dBZ amarillo
+      if (val < 0.69) return [214, 58, 42, 222]; // 40-50 dBZ rojo
+      if (val < 0.77) return [178, 36, 148, 232]; // 50-58 dBZ magenta
+      return [224, 242, 254, 245]; // 58+ dBZ extremo
     };
 
     let rafId = 0;
-    let t = forecastOffsetHours * 1.15;
+    let t = forecastOffsetHours * 1.4;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -367,7 +366,7 @@ export function TacticalMap({
       resize();
       const w = canvas.width;
       const h = canvas.height;
-      t += 0.35;
+      t += 0.45;
 
       const ox = t * vx;
       const oy = t * vy;
@@ -385,9 +384,9 @@ export function TacticalMap({
             continue;
           }
 
-          const field = fbm(px * 0.055 - ox, py * 0.055 - oy);
-          const edgeFade = Math.max(0, 1 - Math.pow(dist / 0.94, 4));
-          const val = (field + intensityBoost - 0.14) * edgeFade + (1 - dist) * 0.08;
+          const field = fbm(px * 0.052 - ox, py * 0.052 - oy);
+          const edgeFade = Math.max(0, 1 - Math.pow(dist / 0.94, 3.5));
+          const val = (field + intensityBoost - 0.04) * edgeFade + (1 - dist) * 0.1;
           const [r, g, b, a] = dbzColor(val);
           data[idx] = r;
           data[idx + 1] = g;
@@ -432,14 +431,18 @@ export function TacticalMap({
     windSpeedKmh,
   ]);
 
-  // Reproducción automática del timeline de radar
+  // Reproducción continua del simulador: loop +1h -> +2h -> +3h -> +4h -> +5h -> +6h -> +1h...
   useEffect(() => {
-    if (!isPlaying || radarFrames.length < 2) return;
+    if (!isPlaying) return;
     const timer = window.setInterval(() => {
-      setFrameIndex((prev) => (prev >= radarFrames.length - 1 ? 0 : prev + 1));
-    }, 650);
+      onForecastOffsetChange(
+        forecastOffsetHours >= 6 || forecastOffsetHours <= 0
+          ? 1
+          : forecastOffsetHours + 1
+      );
+    }, 950);
     return () => window.clearInterval(timer);
-  }, [isPlaying, radarFrames.length]);
+  }, [isPlaying, forecastOffsetHours, onForecastOffsetChange]);
 
   // Actualizar capa de nubes satelitales reales GOES-East IR (NASA GIBS, gratis sin API key)
   useEffect(() => {
@@ -649,8 +652,11 @@ export function TacticalMap({
       }
       return next;
     });
-    if ((key === 'radar_live' || key === 'clouds') && forecastOffsetHours > 0) {
-      onForecastOffsetChange(0);
+    if (key === 'radar_live' || key === 'clouds') {
+      setIsPlaying(false);
+      if (forecastOffsetHours > 0) {
+        onForecastOffsetChange(0);
+      }
     }
   }
 
@@ -797,15 +803,30 @@ export function TacticalMap({
         <button
           type="button"
           onClick={() => {
-            if (!radarFrames.length) return;
-            onForecastOffsetChange(0);
-            if (frameIndex >= radarFrames.length - 1) setFrameIndex(0);
-            setIsPlaying((prev) => !prev);
+            if (isPlaying) {
+              setIsPlaying(false);
+              return;
+            }
+            setActiveLayers((prev) => ({ ...prev, simulation: true }));
+            if (forecastOffsetHours === 0) {
+              onForecastOffsetChange(1);
+            }
+            setIsPlaying(true);
           }}
-          disabled={!radarFrames.length}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] transition hover:bg-[#38BDF8]/20 disabled:opacity-40"
+          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+            isPlaying
+              ? 'border-[#A855F7]/70 bg-[#A855F7]/20 text-[#E9D5FF]'
+              : 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20'
+          }`}
           aria-label={
-            isPlaying ? 'Pausar radar' : 'Reproducir últimas 2 horas de radar'
+            isPlaying
+              ? 'Pausar simulación'
+              : 'Activar y reproducir simulación en loop'
+          }
+          title={
+            isPlaying
+              ? 'Pausar simulación'
+              : 'Activar simulación y reproducir en loop (+1h a +6h)'
           }
         >
           {isPlaying ? (
