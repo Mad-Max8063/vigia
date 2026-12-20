@@ -710,28 +710,34 @@ export function TacticalMap({
 
         {/* Leyenda vertical dBZ estilo SINARAME cuando Simulación está activa */}
         {activeLayers.simulation && (
-          <div className="pointer-events-none absolute top-14 right-3 z-[500] flex flex-col items-center gap-1 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 px-2 py-2.5 backdrop-blur-md">
-            <span className="font-mono-tabular text-[9px] font-bold text-[#94A3B8]">
-              dBZ
-            </span>
-            <div className="flex items-stretch gap-1.5">
-              <div
-                className="h-36 w-2.5 rounded-sm"
-                style={{
-                  background:
-                    'linear-gradient(to bottom, #e0f2fe 0%, #b22494 18%, #d63a2a 36%, #c4be2d 55%, #229448 75%, #1e6eb8 100%)',
-                }}
-              />
-              <div className="font-mono-tabular flex flex-col justify-between text-[9px] text-[#CBD5E1]">
-                <span>65</span>
-                <span>50</span>
-                <span>40</span>
-                <span>30</span>
-                <span>20</span>
-                <span>10</span>
+          <>
+            <div className="pointer-events-none absolute top-14 right-3 z-[500] flex flex-col items-center gap-1 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 px-2 py-2.5 backdrop-blur-md">
+              <span className="font-mono-tabular text-[9px] font-bold text-[#94A3B8]">
+                dBZ
+              </span>
+              <div className="flex items-stretch gap-1.5">
+                <div
+                  className="h-36 w-2.5 rounded-sm"
+                  style={{
+                    background:
+                      'linear-gradient(to bottom, #e0f2fe 0%, #b22494 18%, #d63a2a 36%, #c4be2d 55%, #229448 75%, #1e6eb8 100%)',
+                  }}
+                />
+                <div className="font-mono-tabular flex flex-col justify-between text-[9px] text-[#CBD5E1]">
+                  <span>65</span>
+                  <span>50</span>
+                  <span>40</span>
+                  <span>30</span>
+                  <span>20</span>
+                  <span>10</span>
+                </div>
               </div>
             </div>
-          </div>
+
+            <div className="pointer-events-none absolute bottom-3 left-3 z-[500] rounded-lg border border-[#A855F7]/35 bg-[#0B1120]/82 px-2.5 py-1 text-[10px] font-medium text-[#E9D5FF]/90 backdrop-blur-md">
+              Estimación visual · no oficial SMN
+            </div>
+          </>
         )}
 
         {/* Toolbar flotante de capas + Vista 3D */}

@@ -6,6 +6,7 @@ import httpx
 import psycopg
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from backend.analog_engine import DATABASE_URL, build_live_vector, predict_suspensions_from_analogs
 from backend.osint_feeds import get_osint_layers
@@ -78,6 +79,75 @@ async def fetch_air_quality(
 def deg_to_cardinal(deg: float) -> str:
     dirs = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"]
     return dirs[int((deg + 22.5) // 45) % 8]
+
+
+class ReportOutcomeRequest(BaseModel):
+    zone: str = Field(..., description="Zona (ej. AMBA Oeste, AEP, EZE, CABA Norte)")
+    activity_type: str = Field(..., pattern="^(flight|football|train)$")
+    severity: str = Field(..., pattern="^(none|delay|partial_suspension|full_suspension)$")
+    lead_time_min: int = Field(default=30, ge=0, le=360)
+    notes: str = Field(default="", max_length=280)
+    confirmed_by: str = Field(default="community_report", max_length=64)
+
+
+@app.post("/api/v1/report-outcome")
+async def report_outcome(payload: ReportOutcomeRequest) -> Dict[str, Any]:
+    zone_id, _ = resolve_zone(payload.zone)
+    try:
+        with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id FROM weather_snapshots
+                    WHERE zone_id = %s
+                    ORDER BY observed_at DESC
+                    LIMIT 1;
+                    """,
+                    (zone_id,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"No hay snapshots registrados para la zona {zone_id}.",
+                    )
+                snap_id = int(row[0])
+                cur.execute(
+                    """
+                    INSERT INTO event_outcomes (
+                        snapshot_id, activity_type, severity, lead_time_min, notes, confirmed_by
+                    ) VALUES (%s, %s, %s, %s, %s, %s)
+                    RETURNING id;
+                    """,
+                    (
+                        snap_id,
+                        payload.activity_type,
+                        payload.severity,
+                        payload.lead_time_min,
+                        payload.notes.strip() or None,
+                        payload.confirmed_by.strip() or "community_report",
+                    ),
+                )
+                event_id = int(cur.fetchone()[0])
+            conn.commit()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Base de datos no disponible para registrar reporte: {exc}",
+        )
+
+    # Invalidar caché de la zona para reflejar el nuevo evento en próximas consultas
+    _DASHBOARD_CACHE.pop(zone_id, None)
+    return {
+        "status": "ok",
+        "event_id": event_id,
+        "snapshot_id": snap_id,
+        "zone_id": zone_id,
+        "activity_type": payload.activity_type,
+        "severity": payload.severity,
+    }
 
 
 @app.get("/health")
