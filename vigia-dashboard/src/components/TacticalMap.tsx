@@ -367,11 +367,13 @@ export function TacticalMap({
       }
     };
 
-    const draw = () => {
+    const drawFrame = (advance: boolean) => {
       resize();
       const w = canvas.width;
       const h = canvas.height;
-      t += 0.42;
+      if (advance) {
+        t += 0.42;
+      }
 
       const ox = t * vx;
       const oy = t * vy;
@@ -428,15 +430,30 @@ export function TacticalMap({
       ctx.ellipse(cx, cy, drawW / 4, drawH / 4, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
-
-      rafId = window.requestAnimationFrame(draw);
     };
 
-    rafId = window.requestAnimationFrame(draw);
-    return () => window.cancelAnimationFrame(rafId);
+    const handleMapMove = () => drawFrame(false);
+    map.on('move zoom resize', handleMapMove);
+
+    // Primer render estático correspondiente a forecastOffsetHours
+    drawFrame(false);
+
+    if (isPlaying) {
+      const tick = () => {
+        drawFrame(true);
+        rafId = window.requestAnimationFrame(tick);
+      };
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    return () => {
+      map.off('move zoom resize', handleMapMove);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [
     lat,
     lon,
+    isPlaying,
     forecastOffsetHours,
     activeLayers.simulation,
     forecastNext6h,
