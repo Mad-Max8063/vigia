@@ -750,7 +750,7 @@ export function TacticalMap({
                   key={key}
                   type="button"
                   onClick={() => toggleLayer(key)}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition sm:py-1 ${
                     isOn
                       ? activeClass
                       : 'border-transparent text-[#94A3B8] hover:bg-[#1E293B]/60 hover:text-[#F8FAFC]'
@@ -765,7 +765,7 @@ export function TacticalMap({
               href={godsEyeUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/10 px-2.5 py-1 text-[11px] font-bold text-[#38BDF8] transition hover:bg-[#38BDF8]/20"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/10 px-2.5 py-1.5 text-[11px] font-bold text-[#38BDF8] transition hover:bg-[#38BDF8]/20 sm:py-1"
               title="Inspeccionar esta zona en el globo 3D de God's Eye View"
             >
               <svg
@@ -849,7 +849,7 @@ export function TacticalMap({
             }
             setIsPlaying(true);
           }}
-          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition ${
+          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition sm:h-7 sm:w-7 ${
             isPlaying
               ? 'border-[#A855F7]/70 bg-[#A855F7]/20 text-[#E9D5FF]'
               : 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20'
@@ -916,7 +916,7 @@ export function TacticalMap({
                     setFrameIndex(radarFrames.length - 1);
                   }
                 }}
-                className={`font-mono-tabular rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                className={`font-mono-tabular rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition sm:px-2 sm:py-0.5 sm:text-[10px] ${
                   active
                     ? h === 0
                       ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#10B981]'

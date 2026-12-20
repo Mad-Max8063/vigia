@@ -1,10 +1,12 @@
 import asyncio
+import hmac
+import os
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List
 import httpx
 import psycopg
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -91,7 +93,19 @@ class ReportOutcomeRequest(BaseModel):
 
 
 @app.post("/api/v1/report-outcome")
-async def report_outcome(payload: ReportOutcomeRequest) -> Dict[str, Any]:
+async def report_outcome(
+    payload: ReportOutcomeRequest,
+    x_admin_key: str | None = Header(default=None),
+) -> Dict[str, Any]:
+    expected_key = os.getenv("REPORT_ADMIN_KEY", "").strip()
+    if not expected_key:
+        raise HTTPException(
+            status_code=503,
+            detail="REPORT_ADMIN_KEY no está configurada en el servidor.",
+        )
+    if not x_admin_key or not hmac.compare_digest(x_admin_key, expected_key):
+        raise HTTPException(status_code=401, detail="No autorizado.")
+
     zone_id, _ = resolve_zone(payload.zone)
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:

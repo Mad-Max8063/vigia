@@ -349,13 +349,13 @@ export function App() {
           </div>
 
           {/* Derecha: Timestamp + estado de conexión */}
-          <div className="flex items-center justify-between gap-3 text-xs lg:justify-end">
-            <span className="font-mono-tabular text-[#94A3B8]">
-              Última act.: {zone.last_updated_relative} (
-              {formatObservedTime(zone.observed_at)} hs)
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs lg:justify-end">
+            <span className="font-mono-tabular whitespace-nowrap text-[#94A3B8]">
+              Act.: {zone.last_updated_relative} (
+              {formatObservedTime(zone.observed_at)})
             </span>
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                 status === 'live' || status === 'live-direct'
                   ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
                   : status === 'loading'
@@ -423,7 +423,7 @@ export function App() {
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <h3 className="truncate text-sm font-semibold text-[#F8FAFC]">
+                          <h3 className="text-sm font-semibold leading-snug text-[#F8FAFC]">
                             {item.activity}
                           </h3>
                           <p className="mt-0.5 text-[11px] text-[#94A3B8]">
@@ -537,7 +537,7 @@ export function App() {
           </div>
 
           {forecast6h.length > 0 && (
-            <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
               {forecast6h.map((pt, idx) => {
                 const isSelected = forecastOffsetHours === idx;
                 return (
