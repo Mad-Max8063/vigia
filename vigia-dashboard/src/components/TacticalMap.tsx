@@ -269,7 +269,7 @@ export function TacticalMap({
     }
   }, [forecastOffsetHours]);
 
-  // Simulador visual de advección de nubes (reemplaza capas reales cuando Simulación está activa)
+  // Simulador visual estilo SINARAME ZH MAX [dBZ] (campo continuo orgánico + escala oficial)
   useEffect(() => {
     const canvas = simCanvasRef.current;
     if (!canvas) return;
@@ -286,36 +286,74 @@ export function TacticalMap({
       Math.max(0, forecastNext6h.length - 1)
     );
     const activePoint = forecastNext6h[ptIdx];
-    const cloudPct = activePoint?.cloud_cover_pct ?? 50;
+    const cloudPct = activePoint?.cloud_cover_pct ?? 55;
     const rainMm = activePoint?.rain_mm ?? 0;
     const gustKmh = activePoint?.gusts_kmh ?? windSpeedKmh;
 
-    // Bearing de movimiento (hacia donde empuja el viento)
+    // Intensidad base realista (si no hay lluvia ahora pero el usuario explora Simulación,
+    // muestra estructura débil azul/verde de nubosidad convectiva; si hay lluvia sube a rojo/magenta)
+    const intensityBoost =
+      rainMm >= 8
+        ? 0.42
+        : rainMm >= 2
+          ? 0.28
+          : rainMm > 0.2
+            ? 0.16
+            : Math.max(0.04, (cloudPct / 100) * 0.18);
+
     const bearingDeg = CARDINAL_TO_BEARING_DEG[windDirection] ?? 45;
     const rad = ((bearingDeg - 90) * Math.PI) / 180;
-    const speedPx = Math.max(0.35, (gustKmh / 25) * 0.95);
-    const vx = Math.cos(rad) * speedPx;
-    const vy = Math.sin(rad) * speedPx;
+    const speed = Math.max(0.012, (gustKmh / 40) * 0.02);
+    const vx = Math.cos(rad) * speed;
+    const vy = Math.sin(rad) * speed;
 
-    // Semilla determinística para bancos de nubes estables y suaves
-    const blobCount = Math.max(8, Math.round(10 + (cloudPct / 100) * 18));
-    const blobs = Array.from({ length: blobCount }, (_, i) => {
-      const seedA = Math.sin((i + 1) * 12.9898) * 43758.5453;
-      const seedB = Math.sin((i + 1) * 78.233) * 43758.5453;
-      const rx = seedA - Math.floor(seedA);
-      const ry = seedB - Math.floor(seedB);
-      return {
-        x: rx,
-        y: ry,
-        radius: 65 + (i % 5) * 28,
-        alpha: (0.14 + (cloudPct / 100) * 0.24) * (0.75 + (i % 3) * 0.15),
-        convective: rainMm > 0.3 && i % 4 === 0,
-      };
-    });
+    // Buffer de baja resolución para render suave a 60 FPS
+    const bw = 156;
+    const bh = 96;
+    const offscreen = document.createElement('canvas');
+    offscreen.width = bw;
+    offscreen.height = bh;
+    const octx = offscreen.getContext('2d');
+    if (!octx) return;
+    const img = octx.createImageData(bw, bh);
+    const data = img.data;
+
+    // Pseudo-ruido rápido y orgánico para ecos convectivos
+    const hash = (x: number, y: number): number => {
+      const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+      return n - Math.floor(n);
+    };
+    const vnoise = (x: number, y: number): number => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy);
+      const b = hash(ix + 1, iy);
+      const c = hash(ix, iy + 1);
+      const d = hash(ix + 1, iy + 1);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    };
+    const fbm = (x: number, y: number): number =>
+      0.55 * vnoise(x, y) +
+      0.3 * vnoise(x * 2.1 + 3.7, y * 2.1 + 1.3) +
+      0.15 * vnoise(x * 4.2 + 9.1, y * 4.2 + 5.2);
+
+    // Rampa cromática oficial estilo SMN / SINARAME ZH MAX [dBZ]
+    const dbzColor = (val: number): [number, number, number, number] => {
+      if (val < 0.36) return [0, 0, 0, 0];
+      if (val < 0.48) return [30, 110, 184, 155]; // 10-20 dBZ azul
+      if (val < 0.58) return [34, 148, 72, 185]; // 20-30 dBZ verde
+      if (val < 0.67) return [196, 190, 45, 205]; // 30-40 dBZ amarillo
+      if (val < 0.76) return [214, 58, 42, 220]; // 40-50 dBZ rojo
+      if (val < 0.85) return [178, 36, 148, 232]; // 50-58 dBZ magenta
+      return [224, 242, 254, 242]; // 58+ dBZ extremo
+    };
 
     let rafId = 0;
-    let driftX = forecastOffsetHours * 38 * Math.cos(rad);
-    let driftY = forecastOffsetHours * 38 * Math.sin(rad);
+    let t = forecastOffsetHours * 1.15;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -329,65 +367,57 @@ export function TacticalMap({
       resize();
       const w = canvas.width;
       const h = canvas.height;
-      ctx.clearRect(0, 0, w, h);
+      t += 0.35;
 
-      driftX += vx;
-      driftY += vy;
+      const ox = t * vx;
+      const oy = t * vy;
 
-      for (const blob of blobs) {
-        const margin = blob.radius;
-        const spanW = w + margin * 2;
-        const spanH = h + margin * 2;
-        const px =
-          (((blob.x * spanW + driftX) % spanW) + spanW) % spanW - margin;
-        const py =
-          (((blob.y * spanH + driftY) % spanH) + spanH) % spanH - margin;
+      // Generar campo continuo dentro del disco de radar
+      for (let py = 0; py < bh; py++) {
+        const ny = (py / bh - 0.5) * 2;
+        for (let px = 0; px < bw; px++) {
+          const nx = (px / bw - 0.5) * 2;
+          const dist = Math.sqrt(nx * nx * 1.15 + ny * ny);
+          const idx = (py * bw + px) * 4;
 
-        const grad = ctx.createRadialGradient(
-          px,
-          py,
-          blob.radius * 0.12,
-          px,
-          py,
-          blob.radius
-        );
-        if (blob.convective) {
-          grad.addColorStop(
-            0,
-            rainMm >= 5
-              ? `rgba(249, 115, 22, ${blob.alpha * 1.1})`
-              : `rgba(56, 189, 248, ${blob.alpha * 1.15})`
-          );
-          grad.addColorStop(0.55, `rgba(148, 163, 184, ${blob.alpha * 0.55})`);
-          grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-        } else {
-          grad.addColorStop(0, `rgba(226, 232, 240, ${blob.alpha})`);
-          grad.addColorStop(0.55, `rgba(148, 163, 184, ${blob.alpha * 0.45})`);
-          grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+          if (dist > 0.94) {
+            data[idx + 3] = 0;
+            continue;
+          }
+
+          const field = fbm(px * 0.055 - ox, py * 0.055 - oy);
+          const edgeFade = Math.max(0, 1 - Math.pow(dist / 0.94, 4));
+          const val = (field + intensityBoost - 0.14) * edgeFade + (1 - dist) * 0.08;
+          const [r, g, b, a] = dbzColor(val);
+          data[idx] = r;
+          data[idx + 1] = g;
+          data[idx + 2] = b;
+          data[idx + 3] = a;
         }
-
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(px, py, blob.radius, 0, Math.PI * 2);
-        ctx.fill();
       }
+      octx.putImageData(img, 0, 0);
 
-      // Líneas sutiles de flujo de viento
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i < 6; i++) {
-        const sx =
-          (((i * 0.19 * w + driftX * 1.8) % (w + 80)) + (w + 80)) % (w + 80) -
-          40;
-        const sy =
-          (((i * 0.16 * h + 40 + driftY * 1.8) % (h + 80)) + (h + 80)) %
-            (h + 80) -
-          40;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(sx + Math.cos(rad) * 32, sy + Math.sin(rad) * 32);
-        ctx.stroke();
-      }
+      ctx.clearRect(0, 0, w, h);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(offscreen, 0, 0, w, h);
+
+      // Anillo exterior estilo SINARAME
+      const rx = w * 0.44;
+      const ry = h * 0.47;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.48)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(w / 2, h / 2, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Anillo interno de referencia
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.16)';
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.ellipse(w / 2, h / 2, rx * 0.5, ry * 0.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
 
       rafId = window.requestAnimationFrame(draw);
     };
@@ -633,7 +663,7 @@ export function TacticalMap({
           className="h-full min-h-[380px] w-full lg:min-h-[468px]"
         />
 
-        {/* Canvas de simulación visual de nubes + líneas de viento (solo cuando Simulación está seleccionada) */}
+        {/* Canvas de simulación visual estilo SINARAME ZH MAX [dBZ] */}
         <canvas
           ref={simCanvasRef}
           className={`pointer-events-none absolute inset-0 z-[360] h-full w-full transition-opacity duration-300 ${
@@ -641,6 +671,32 @@ export function TacticalMap({
           }`}
           aria-hidden="true"
         />
+
+        {/* Leyenda vertical dBZ estilo SINARAME cuando Simulación está activa */}
+        {activeLayers.simulation && (
+          <div className="pointer-events-none absolute top-14 right-3 z-[500] flex flex-col items-center gap-1 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 px-2 py-2.5 backdrop-blur-md">
+            <span className="font-mono-tabular text-[9px] font-bold text-[#94A3B8]">
+              dBZ
+            </span>
+            <div className="flex items-stretch gap-1.5">
+              <div
+                className="h-36 w-2.5 rounded-sm"
+                style={{
+                  background:
+                    'linear-gradient(to bottom, #e0f2fe 0%, #b22494 18%, #d63a2a 36%, #c4be2d 55%, #229448 75%, #1e6eb8 100%)',
+                }}
+              />
+              <div className="font-mono-tabular flex flex-col justify-between text-[9px] text-[#CBD5E1]">
+                <span>65</span>
+                <span>50</span>
+                <span>40</span>
+                <span>30</span>
+                <span>20</span>
+                <span>10</span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Toolbar flotante de capas + Vista 3D */}
         <div className="pointer-events-none absolute top-3 right-3 left-3 z-[500] flex flex-wrap items-center justify-between gap-2">
