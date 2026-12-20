@@ -672,8 +672,8 @@ export function TacticalMap({
         {/* Canvas de simulación visual estilo SINARAME ZH MAX [dBZ] */}
         <canvas
           ref={simCanvasRef}
-          className={`pointer-events-none absolute inset-0 z-[360] h-full w-full transition-opacity duration-300 ${
-            activeLayers.simulation ? 'opacity-100' : 'opacity-0'
+          className={`pointer-events-none absolute inset-0 z-[450] h-full w-full transition-opacity duration-300 ${
+            activeLayers.simulation ? 'opacity-90' : 'opacity-0'
           }`}
           aria-hidden="true"
         />
