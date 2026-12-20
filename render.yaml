@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: vigia-api
+    runtime: docker
+    plan: free
+    region: oregon
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SMN_CAP_FEED_URL
+        value: https://www.smn.gob.ar/sites/default/files/alerts/feed.xml

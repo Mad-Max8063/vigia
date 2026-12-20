@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { TacticalMap } from './components/TacticalMap';
+import { fetchLiveOpenMeteo } from './data/liveFallback';
 import { WEATHER_SNAPSHOT, ZONE_COORDINATES } from './data/weatherSnapshot';
 import type {
   AgreementLevel,
@@ -8,8 +9,14 @@ import type {
   ZoneName,
 } from './types/weather';
 
+const ENV_API_URL = import.meta.env.VITE_API_BASE_URL as string | undefined;
+const IS_LOCALHOST =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1');
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000/api/v1/dashboard';
+  ENV_API_URL ??
+  (IS_LOCALHOST ? 'http://127.0.0.1:8000/api/v1/dashboard' : '');
 
 const ALERT_BADGE: Record<
   AlertLevel,
@@ -47,7 +54,7 @@ const AGREEMENT_LABEL: Record<AgreementLevel, { text: string; dot: string }> = {
   low: { text: 'Baja', dot: 'bg-[#EF4444]' },
 };
 
-type FetchStatus = 'loading' | 'live' | 'fallback';
+type FetchStatus = 'loading' | 'live' | 'live-direct' | 'fallback';
 
 function formatObservedTime(iso: string): string {
   const date = new Date(iso);
@@ -141,19 +148,37 @@ export function App() {
 
     async function loadDashboard() {
       setStatus('loading');
-      try {
-        const url = `${API_BASE_URL}?zone=${encodeURIComponent(selectedZone)}`;
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+      if (API_BASE_URL) {
+        try {
+          const url = `${API_BASE_URL}?zone=${encodeURIComponent(selectedZone)}`;
+          const response = await fetch(url, { signal: controller.signal });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          const payload = (await response.json()) as WeatherDashboardData;
+          setDashboard(payload);
+          setStatus('live');
+          return;
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          console.warn(
+            'Backend VigIA no disponible, usando Open-Meteo en vivo:',
+            error
+          );
         }
-        const payload = (await response.json()) as WeatherDashboardData;
-        setDashboard(payload);
-        setStatus('live');
+      }
+
+      try {
+        const livePayload = await fetchLiveOpenMeteo(
+          selectedZone,
+          controller.signal
+        );
+        setDashboard(livePayload);
+        setStatus('live-direct');
       } catch (error) {
         if (controller.signal.aborted) return;
         console.warn(
-          'No se pudo conectar al backend de VigIA, usando snapshot local:',
+          'No se pudo conectar a Open-Meteo, usando snapshot local:',
           error
         );
         setDashboard({
@@ -275,7 +300,7 @@ export function App() {
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                status === 'live'
+                status === 'live' || status === 'live-direct'
                   ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
                   : status === 'loading'
                     ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8]'
@@ -284,7 +309,7 @@ export function App() {
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  status === 'live'
+                  status === 'live' || status === 'live-direct'
                     ? 'bg-[#10B981]'
                     : status === 'loading'
                       ? 'bg-[#38BDF8]'
@@ -293,9 +318,11 @@ export function App() {
               />
               {status === 'live'
                 ? 'En vivo'
-                : status === 'loading'
-                  ? 'Sync…'
-                  : 'Fallback'}
+                : status === 'live-direct'
+                  ? 'En vivo · Open-Meteo'
+                  : status === 'loading'
+                    ? 'Sync…'
+                    : 'Fallback'}
             </span>
           </div>
         </header>
