@@ -1,4 +1,8 @@
-import type { WeatherDashboardData, ZoneName } from '../types/weather';
+import type {
+  HourlyForecastPoint,
+  WeatherDashboardData,
+  ZoneName,
+} from '../types/weather';
 import { WEATHER_SNAPSHOT, ZONE_COORDINATES } from './weatherSnapshot';
 
 interface OpenMeteoForecast {
@@ -9,8 +13,11 @@ interface OpenMeteoForecast {
     surface_pressure?: number;
   };
   hourly?: {
+    time?: string[];
     precipitation?: (number | null)[];
     surface_pressure?: (number | null)[];
+    cloud_cover?: (number | null)[];
+    wind_gusts_10m?: (number | null)[];
   };
 }
 
@@ -48,7 +55,7 @@ async function fetchModel(
     latitude: String(lat),
     longitude: String(lon),
     current: 'precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure',
-    hourly: 'precipitation,surface_pressure',
+    hourly: 'precipitation,surface_pressure,cloud_cover,wind_gusts_10m',
     past_days: '3',
     forecast_days: '1',
     models: model,
@@ -147,6 +154,39 @@ export async function fetchLiveOpenMeteo(
         .slice(-72)
         .reduce<number>((acc, p) => acc + (p ?? 0), 0) * 10
     ) / 10;
+
+  // Extraer próximas 6 horas reales desde ECMWF
+  const times = ecmwf.hourly?.time ?? [];
+  const cloudsArr = ecmwf.hourly?.cloud_cover ?? [];
+  const rainArr = ecmwf.hourly?.precipitation ?? [];
+  const gustArr = ecmwf.hourly?.wind_gusts_10m ?? [];
+  const pressArr = ecmwf.hourly?.surface_pressure ?? [];
+  const nowMs = Date.now();
+  let startIdx = times.findIndex((t) => new Date(t).getTime() >= nowMs);
+  if (startIdx < 0) startIdx = Math.max(0, times.length - 6);
+  const forecastNext6h: HourlyForecastPoint[] = [];
+  for (let i = 0; i < 6 && startIdx + i < times.length; i++) {
+    const idx = startIdx + i;
+    const rawTime = times[idx];
+    const dt = new Date(rawTime);
+    const label =
+      i === 0
+        ? 'Ahora'
+        : Number.isNaN(dt.getTime())
+          ? `+${i}h`
+          : dt.toLocaleTimeString('es-AR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+    forecastNext6h.push({
+      time: rawTime,
+      label,
+      cloud_cover_pct: Math.round(cloudsArr[idx] ?? 0),
+      rain_mm: Math.round((rainArr[idx] ?? 0) * 10) / 10,
+      gusts_kmh: Math.round(gustArr[idx] ?? 0),
+      pressure_hpa: Math.round((pressArr[idx] ?? 1012) * 10) / 10,
+    });
+  }
 
   const maxRain = Math.max(...rains);
   const gustVal = Math.round(Math.max(...gusts));
@@ -300,5 +340,6 @@ export async function fetchLiveOpenMeteo(
         status: airStatus,
       },
     },
+    forecast_next_6h: forecastNext6h,
   };
 }

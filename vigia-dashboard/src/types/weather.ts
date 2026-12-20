@@ -104,6 +104,15 @@ export interface CriticalVariables {
   };
 }
 
+export interface HourlyForecastPoint {
+  time: string;
+  label: string;
+  cloud_cover_pct: number;
+  rain_mm: number;
+  gusts_kmh: number;
+  pressure_hpa: number;
+}
+
 export interface WeatherDashboardData {
   zone: ZoneInfo;
   smn_cap_alert: SmnCapAlert;
@@ -111,4 +120,5 @@ export interface WeatherDashboardData {
   suspension_predictions: SuspensionPrediction[];
   multi_model_consensus: MultiModelConsensus;
   critical_variables: CriticalVariables;
+  forecast_next_6h?: HourlyForecastPoint[];
 }

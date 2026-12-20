@@ -142,6 +142,7 @@ export function App() {
   const [dashboard, setDashboard] =
     useState<WeatherDashboardData>(WEATHER_SNAPSHOT);
   const [status, setStatus] = useState<FetchStatus>('loading');
+  const [forecastOffsetHours, setForecastOffsetHours] = useState<number>(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -214,6 +215,59 @@ export function App() {
       : vars.pressure_delta_3h.trend === 'up'
         ? 'En ascenso'
         : 'Estable';
+
+  const forecast6h = dashboard.forecast_next_6h ?? [];
+  const peakRain6h = forecast6h.length
+    ? Math.max(...forecast6h.map((f) => f.rain_mm))
+    : 0;
+  const peakGust6h = forecast6h.length
+    ? Math.max(...forecast6h.map((f) => f.gusts_kmh))
+    : vars.estimated_gusts.value;
+  const avgCloud6h = forecast6h.length
+    ? Math.round(
+        forecast6h.reduce((acc, f) => acc + f.cloud_cover_pct, 0) /
+          forecast6h.length
+      )
+    : 0;
+
+  // Diagnóstico táctico en vivo combinando presión, modelos, ráfagas, nubosidad y lluvia
+  const aiSummaryParts: string[] = [];
+  if (vars.pressure_delta_3h.value <= -2) {
+    aiSummaryParts.push(
+      `Baja marcada de presión (${vars.pressure_delta_3h.value} hPa en 3h): inestabilidad en aumento.`
+    );
+  } else if (vars.pressure_delta_3h.value >= 1) {
+    aiSummaryParts.push(
+      `Presión en recuperación (+${vars.pressure_delta_3h.value} hPa en 3h): atmósfera estabilizándose.`
+    );
+  } else {
+    aiSummaryParts.push('Presión barométrica estable sin frente inmediato.');
+  }
+
+  if (peakRain6h >= 8 || peakGust6h >= 55) {
+    aiSummaryParts.push(
+      `Pico estimado en próximas 6h: lluvia ${peakRain6h} mm/h y ráfagas de ${peakGust6h} km/h (${vars.estimated_gusts.direction}).`
+    );
+  } else if (peakRain6h > 0.5) {
+    aiSummaryParts.push(
+      `Precipitaciones aisladas posibles en las próximas 6h (máx. ${peakRain6h} mm/h).`
+    );
+  } else {
+    aiSummaryParts.push(
+      `Sin lluvias significativas proyectadas en las próximas 6h (ráfagas máx. ${peakGust6h} km/h).`
+    );
+  }
+
+  if (forecast6h.length) {
+    aiSummaryParts.push(`Nubosidad media proyectada: ${avgCloud6h}%.`);
+  }
+
+  const aiRecommendation =
+    peakRain6h >= 10 || peakGust6h >= 60
+      ? 'Recomendación: prever demoras operativas y monitorear radar cada 10 min.'
+      : vars.rain_accum_72h.value >= 60
+        ? 'Recomendación: suelo con saturación media-alta, vigilar anegamientos ante chaparrones.'
+        : 'Recomendación: ventana operativa favorable para actividades al aire libre.';
 
   return (
     <div className="min-h-screen px-4 py-4 sm:px-6 lg:px-7">
@@ -333,6 +387,10 @@ export function App() {
             zoneName={zone.name}
             center={zone.center}
             layers={layers}
+            windDirection={vars.estimated_gusts.direction}
+            windSpeedKmh={vars.estimated_gusts.value}
+            forecastOffsetHours={forecastOffsetHours}
+            onForecastOffsetChange={setForecastOffsetHours}
           />
 
           <aside className="flex flex-col gap-4">
@@ -448,7 +506,87 @@ export function App() {
           </aside>
         </main>
 
-        {/* 4. Bottom Strip — Variables Críticas */}
+        {/* 4. Análisis IA · Proyección de Nubes e Impacto (6h) */}
+        <section className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-[#F8FAFC]">
+                Análisis IA · Pronóstico Táctico (próximas 6h)
+              </h2>
+              <p className="mt-0.5 text-xs text-[#94A3B8]">
+                {aiSummaryParts.join(' ')}
+              </p>
+              <p className="mt-1 text-xs font-medium text-[#38BDF8]">
+                {aiRecommendation}
+              </p>
+            </div>
+
+            {forecastOffsetHours > 0 && (
+              <button
+                type="button"
+                onClick={() => setForecastOffsetHours(0)}
+                className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-[#10B981]/45 bg-[#10B981]/10 px-3 py-1.5 text-xs font-semibold text-[#10B981] transition hover:bg-[#10B981]/20 sm:self-center"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                Volver al tiempo real
+              </button>
+            )}
+          </div>
+
+          {forecast6h.length > 0 && (
+            <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {forecast6h.map((pt, idx) => {
+                const isSelected = forecastOffsetHours === idx;
+                return (
+                  <button
+                    key={pt.time}
+                    type="button"
+                    onClick={() =>
+                      setForecastOffsetHours(idx === 0 ? 0 : idx <= 3 ? idx : 6)
+                    }
+                    className={`rounded-xl border p-2.5 text-left transition ${
+                      isSelected
+                        ? 'border-[#38BDF8]/60 bg-[#38BDF8]/10'
+                        : 'border-[#1E293B] bg-[#0B1120]/70 hover:border-[#334155]'
+                    }`}
+                  >
+                    <p className="font-mono-tabular text-[11px] font-semibold text-[#F8FAFC]">
+                      {pt.label}
+                    </p>
+                    <div className="mt-1.5 space-y-1 text-[10px]">
+                      <div className="flex items-center justify-between text-[#94A3B8]">
+                        <span>Nubes</span>
+                        <span className="font-mono-tabular text-[#F8FAFC]">
+                          {pt.cloud_cover_pct}%
+                        </span>
+                      </div>
+                      <div className="h-1 overflow-hidden rounded-full bg-[#1E293B]">
+                        <div
+                          className="h-full rounded-full bg-[#94A3B8]"
+                          style={{ width: `${pt.cloud_cover_pct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[#94A3B8]">
+                        <span>Lluvia</span>
+                        <span className="font-mono-tabular text-[#38BDF8]">
+                          {pt.rain_mm} mm
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[#94A3B8]">
+                        <span>Ráfagas</span>
+                        <span className="font-mono-tabular text-[#F59E0B]">
+                          {pt.gusts_kmh}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 5. Bottom Strip — Variables Críticas */}
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <article className="flex items-center justify-between gap-3 rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
             <div>

@@ -50,6 +50,10 @@ interface TacticalMapProps {
   zoneName: ZoneName;
   center: [number, number];
   layers: MapLayers;
+  windDirection: string;
+  windSpeedKmh: number;
+  forecastOffsetHours: number;
+  onForecastOffsetChange: (hours: number) => void;
 }
 
 const LAYER_META: {
@@ -101,7 +105,40 @@ function formatFrameLabel(
   );
 }
 
-export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
+const CARDINAL_TO_BEARING_DEG: Record<string, number> = {
+  N: 180,
+  NE: 225,
+  E: 270,
+  SE: 315,
+  S: 0,
+  SO: 45,
+  O: 90,
+  NO: 135,
+};
+
+function offsetLatLon(
+  lat: number,
+  lon: number,
+  distanceKm: number,
+  bearingDeg: number
+): [number, number] {
+  const rad = (bearingDeg * Math.PI) / 180;
+  const dLat = (distanceKm * Math.cos(rad)) / 111.32;
+  const dLon =
+    (distanceKm * Math.sin(rad)) /
+    (111.32 * Math.cos((lat * Math.PI) / 180));
+  return [lat + dLat, lon + dLon];
+}
+
+export function TacticalMap({
+  zoneName,
+  center,
+  layers,
+  windDirection,
+  windSpeedKmh,
+  forecastOffsetHours,
+  onForecastOffsetChange,
+}: TacticalMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const cloudsLayerRef = useRef<L.TileLayer | null>(null);
@@ -320,6 +357,44 @@ export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
       })
       .addTo(group);
 
+    // Capa de proyección de advección de nubes/viento cuando se adelanta (+1h..+6h)
+    if (forecastOffsetHours > 0) {
+      const bearing = CARDINAL_TO_BEARING_DEG[windDirection] ?? 45;
+      const moveKm = Math.max(8, windSpeedKmh * 0.55) * forecastOffsetHours;
+      const [projLat, projLon] = offsetLatLon(lat, lon, moveKm, bearing);
+
+      L.polyline(
+        [
+          [lat, lon],
+          [projLat, projLon],
+        ],
+        {
+          color: '#38BDF8',
+          weight: 2,
+          dashArray: '5 6',
+          opacity: 0.85,
+          interactive: false,
+        }
+      ).addTo(group);
+
+      L.circle([projLat, projLon], {
+        radius: 14000 + forecastOffsetHours * 2200,
+        color: '#38BDF8',
+        weight: 1.5,
+        dashArray: '4 4',
+        fillColor: '#38BDF8',
+        fillOpacity: 0.14,
+        interactive: false,
+      })
+        .bindTooltip(`Proyección +${forecastOffsetHours}h`, {
+          permanent: true,
+          direction: 'top',
+          offset: [0, -8],
+          className: 'vigia-zone-label',
+        })
+        .addTo(group);
+    }
+
     // Pins de cámaras públicas
     if (activeLayers.public_cameras) {
       for (const cam of layers.public_cameras.pins) {
@@ -357,6 +432,9 @@ export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
     layers.lightning.strikes_30km_last_15m,
     layers.air_quality_smoke.pm25,
     layers.public_cameras.pins,
+    forecastOffsetHours,
+    windDirection,
+    windSpeedKmh,
   ]);
 
   function toggleLayer(key: keyof LayerToggleState) {
@@ -464,12 +542,13 @@ export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
         )}
       </div>
 
-      {/* Barra inferior de reproducción 4D de RainViewer */}
-      <div className="flex flex-wrap items-center gap-3 border-t border-[#1E293B] bg-[#0F172A]/90 px-4 py-2.5">
+      {/* Barra inferior de reproducción 4D + Switch Tiempo Real / Adelantar */}
+      <div className="flex flex-wrap items-center gap-2.5 border-t border-[#1E293B] bg-[#0F172A]/90 px-4 py-2.5">
         <button
           type="button"
           onClick={() => {
             if (!radarFrames.length) return;
+            onForecastOffsetChange(0);
             if (frameIndex >= radarFrames.length - 1) setFrameIndex(0);
             setIsPlaying((prev) => !prev);
           }}
@@ -503,34 +582,50 @@ export function TacticalMap({ zoneName, center, layers }: TacticalMapProps) {
           disabled={!radarFrames.length}
           onChange={(e) => {
             setIsPlaying(false);
+            onForecastOffsetChange(0);
             setFrameIndex(Number(e.target.value));
           }}
-          className="vigia-scrubber min-w-[120px] flex-1 disabled:opacity-40"
+          className="vigia-scrubber min-w-[90px] flex-1 disabled:opacity-40"
           aria-label="Línea de tiempo de radar RainViewer"
         />
-        <span className="font-mono-tabular min-w-[66px] text-right text-[11px] font-semibold text-[#38BDF8]">
-          {formatFrameLabel(radarFrames, frameIndex)}
+        <span className="font-mono-tabular min-w-[60px] text-right text-[11px] font-semibold text-[#38BDF8]">
+          {forecastOffsetHours > 0
+            ? `+${forecastOffsetHours}h EST`
+            : formatFrameLabel(radarFrames, frameIndex)}
         </span>
 
-        <div className="hidden items-center gap-3 border-l border-[#1E293B] pl-3 text-[11px] text-[#94A3B8] sm:flex">
-          <span>
-            Rayos:{' '}
-            <strong className="font-mono-tabular text-[#F8FAFC]">
-              {layers.lightning.strikes_30km_last_15m}
-            </strong>
-          </span>
-          <span>
-            PM2.5:{' '}
-            <strong className="font-mono-tabular text-[#F8FAFC]">
-              {layers.air_quality_smoke.pm25}
-            </strong>
-          </span>
-          <span>
-            Cáms:{' '}
-            <strong className="font-mono-tabular text-[#F8FAFC]">
-              {layers.public_cameras.pins.length}
-            </strong>
-          </span>
+        {/* Switch Tiempo Real / Adelantar proyección */}
+        <div className="flex items-center gap-1 border-l border-[#1E293B] pl-2.5">
+          {[0, 1, 2, 3, 6].map((h) => {
+            const active = forecastOffsetHours === h;
+            return (
+              <button
+                key={h}
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  onForecastOffsetChange(h);
+                  if (h === 0 && radarFrames.length) {
+                    setFrameIndex(radarFrames.length - 1);
+                  }
+                }}
+                className={`font-mono-tabular rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                  active
+                    ? h === 0
+                      ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#10B981]'
+                      : 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#38BDF8]'
+                    : 'border-transparent text-[#64748B] hover:border-[#1E293B] hover:text-[#F8FAFC]'
+                }`}
+                title={
+                  h === 0
+                    ? 'Volver al tiempo real'
+                    : `Adelantar proyección estimada +${h} hora${h > 1 ? 's' : ''}`
+                }
+              >
+                {h === 0 ? 'LIVE' : `+${h}h`}
+              </button>
+            );
+          })}
         </div>
       </div>
     </section>

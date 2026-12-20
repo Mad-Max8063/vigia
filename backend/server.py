@@ -49,7 +49,7 @@ async def fetch_open_meteo_model(
         "latitude": lat,
         "longitude": lon,
         "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure",
-        "hourly": "precipitation,surface_pressure",
+        "hourly": "precipitation,surface_pressure,cloud_cover,wind_gusts_10m",
         "past_days": 3,
         "forecast_days": 1,
         "models": model,
@@ -157,10 +157,41 @@ async def get_dashboard(
     ec_hourly = ecmwf.get("hourly", {})
     pressures = ec_hourly.get("surface_pressure", [])
     hourly_precip = ec_hourly.get("precipitation", [])
+    hourly_times = ec_hourly.get("time", [])
+    hourly_clouds = ec_hourly.get("cloud_cover", [])
+    hourly_gusts = ec_hourly.get("wind_gusts_10m", [])
     precip_24h = sum(p for p in hourly_precip[-24:] if p is not None)
     precip_72h = sum(p for p in hourly_precip[-72:] if p is not None)
     recent_pressures = [round(p, 1) for p in pressures[-5:]] if len(pressures) >= 5 else [1012.0, 1011.5, 1011.0, 1010.5, 1010.0]
     pressure_delta = round(recent_pressures[-1] - recent_pressures[0], 1)
+
+    art_now = datetime.now(timezone(timedelta(hours=-3)))
+    forecast_next_6h: List[Dict[str, Any]] = []
+    if hourly_times:
+        start_idx = max(0, len(hourly_times) - 6)
+        now_naive = art_now.replace(tzinfo=None)
+        for i, t_str in enumerate(hourly_times):
+            try:
+                dt_item = datetime.fromisoformat(t_str)
+                if dt_item >= now_naive:
+                    start_idx = i
+                    break
+            except ValueError:
+                continue
+        for step in range(6):
+            idx = start_idx + step
+            if idx >= len(hourly_times):
+                break
+            raw_t = hourly_times[idx]
+            label = "Ahora" if step == 0 else raw_t[-5:]
+            forecast_next_6h.append({
+                "time": raw_t,
+                "label": label,
+                "cloud_cover_pct": int(round(float(hourly_clouds[idx] or 0))) if idx < len(hourly_clouds) else 0,
+                "rain_mm": round(float(hourly_precip[idx] or 0.0), 1) if idx < len(hourly_precip) else 0.0,
+                "gusts_kmh": int(round(float(hourly_gusts[idx] or 0))) if idx < len(hourly_gusts) else 0,
+                "pressure_hpa": round(float(pressures[idx] or 1012.0), 1) if idx < len(pressures) else 1012.0,
+            })
 
     cur_ec = ecmwf.get("current", {})
     gust_val = int(round(max(gusts)))
@@ -305,6 +336,7 @@ async def get_dashboard(
                 "status": air_status,
             },
         },
+        "forecast_next_6h": forecast_next_6h,
     }
     _DASHBOARD_CACHE[zone_id] = (time.monotonic(), payload)
     return payload
