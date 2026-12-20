@@ -16,3 +16,6 @@ vigia-dashboard/dist/
 # OS / IDE
 .DS_Store
 Thumbs.db
+.neon
+.vercel/
+node_modules/

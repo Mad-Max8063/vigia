@@ -16,7 +16,9 @@ const IS_LOCALHOST =
     window.location.hostname === '127.0.0.1');
 const API_BASE_URL =
   ENV_API_URL ??
-  (IS_LOCALHOST ? 'http://127.0.0.1:8000/api/v1/dashboard' : '');
+  (IS_LOCALHOST
+    ? 'http://127.0.0.1:8000/api/v1/dashboard'
+    : '/api/v1/dashboard');
 
 const ALERT_BADGE: Record<
   AlertLevel,

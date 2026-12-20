@@ -1,0 +1,9 @@
+{
+  "buildCommand": "cd vigia-dashboard && npm install && npm run build",
+  "outputDirectory": "vigia-dashboard/dist",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/health", "destination": "/api/index.py" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
