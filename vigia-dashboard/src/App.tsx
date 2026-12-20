@@ -1,0 +1,502 @@
+import { useEffect, useState } from 'react';
+import { TacticalMap } from './components/TacticalMap';
+import { WEATHER_SNAPSHOT, ZONE_COORDINATES } from './data/weatherSnapshot';
+import type {
+  AgreementLevel,
+  AlertLevel,
+  WeatherDashboardData,
+  ZoneName,
+} from './types/weather';
+
+const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000/api/v1/dashboard';
+
+const ALERT_BADGE: Record<
+  AlertLevel,
+  { pill: string; dot: string; borderLeft: string; text: string }
+> = {
+  green: {
+    pill: 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]',
+    dot: 'bg-[#10B981]',
+    borderLeft: 'border-l-[#10B981]',
+    text: 'text-[#10B981]',
+  },
+  yellow: {
+    pill: 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]',
+    dot: 'bg-[#F59E0B]',
+    borderLeft: 'border-l-[#F59E0B]',
+    text: 'text-[#F59E0B]',
+  },
+  orange: {
+    pill: 'border-[#F97316]/45 bg-[#F97316]/12 text-[#F97316]',
+    dot: 'bg-[#F97316]',
+    borderLeft: 'border-l-[#F97316]',
+    text: 'text-[#F97316]',
+  },
+  red: {
+    pill: 'border-[#EF4444]/45 bg-[#EF4444]/12 text-[#EF4444]',
+    dot: 'bg-[#EF4444]',
+    borderLeft: 'border-l-[#EF4444]',
+    text: 'text-[#EF4444]',
+  },
+};
+
+const AGREEMENT_LABEL: Record<AgreementLevel, { text: string; dot: string }> = {
+  high: { text: 'Alta', dot: 'bg-[#10B981]' },
+  medium: { text: 'Media', dot: 'bg-[#F59E0B]' },
+  low: { text: 'Baja', dot: 'bg-[#EF4444]' },
+};
+
+type FetchStatus = 'loading' | 'live' | 'fallback';
+
+function formatObservedTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleTimeString('es-AR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function PressureSparkline({
+  series,
+  trend,
+}: {
+  series: number[];
+  trend: 'up' | 'down' | 'stable' | 'steady';
+}) {
+  if (series.length < 2) return null;
+  const min = Math.min(...series);
+  const max = Math.max(...series);
+  const range = max - min || 1;
+  const points = series
+    .map((val, idx) => {
+      const x = (idx / (series.length - 1)) * 96;
+      const y = 26 - ((val - min) / range) * 20;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  const stroke =
+    trend === 'down' ? '#F97316' : trend === 'up' ? '#38BDF8' : '#10B981';
+
+  return (
+    <svg viewBox="0 0 96 30" className="h-7 w-24 shrink-0" aria-hidden="true">
+      <polyline
+        fill="none"
+        stroke={stroke}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={points}
+      />
+    </svg>
+  );
+}
+
+function ConfidenceRing({ pct }: { pct: number }) {
+  const radius = 24;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - Math.max(0, Math.min(100, pct)) / 100);
+
+  return (
+    <div className="relative flex h-16 w-16 shrink-0 items-center justify-center">
+      <svg viewBox="0 0 60 60" className="h-16 w-16 -rotate-90">
+        <circle
+          cx="30"
+          cy="30"
+          r={radius}
+          fill="none"
+          stroke="#1E293B"
+          strokeWidth="5"
+        />
+        <circle
+          cx="30"
+          cy="30"
+          r={radius}
+          fill="none"
+          stroke="#38BDF8"
+          strokeWidth="5"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <span className="font-mono-tabular absolute text-sm font-bold text-[#F8FAFC]">
+        {pct}%
+      </span>
+    </div>
+  );
+}
+
+export function App() {
+  const [selectedZone, setSelectedZone] = useState<ZoneName>(
+    WEATHER_SNAPSHOT.zone.name
+  );
+  const [dashboard, setDashboard] =
+    useState<WeatherDashboardData>(WEATHER_SNAPSHOT);
+  const [status, setStatus] = useState<FetchStatus>('loading');
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadDashboard() {
+      setStatus('loading');
+      try {
+        const url = `${API_BASE_URL}?zone=${encodeURIComponent(selectedZone)}`;
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const payload = (await response.json()) as WeatherDashboardData;
+        setDashboard(payload);
+        setStatus('live');
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        console.warn(
+          'No se pudo conectar al backend de VigIA, usando snapshot local:',
+          error
+        );
+        setDashboard({
+          ...WEATHER_SNAPSHOT,
+          zone: {
+            ...WEATHER_SNAPSHOT.zone,
+            name: selectedZone,
+            center:
+              ZONE_COORDINATES[selectedZone] ?? WEATHER_SNAPSHOT.zone.center,
+          },
+        });
+        setStatus('fallback');
+      }
+    }
+
+    loadDashboard();
+    return () => controller.abort();
+  }, [selectedZone]);
+
+  const {
+    zone,
+    smn_cap_alert: alert,
+    map_layers: layers,
+    suspension_predictions: predictions,
+    multi_model_consensus: consensus,
+    critical_variables: vars,
+  } = dashboard;
+
+  const alertStyle = ALERT_BADGE[alert.level];
+  const trendLabel =
+    vars.pressure_delta_3h.trend === 'down'
+      ? 'En descenso'
+      : vars.pressure_delta_3h.trend === 'up'
+        ? 'En ascenso'
+        : 'Estable';
+
+  return (
+    <div className="min-h-screen px-4 py-4 sm:px-6 lg:px-7">
+      <div className="mx-auto max-w-[1440px] space-y-4">
+        {/* 1. Top Navigation Header */}
+        <header className="flex flex-col gap-3 rounded-2xl border border-[#1E293B] bg-[#111827] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+          {/* Izquierda: Logo + Selector de zona */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <svg
+                viewBox="0 0 28 28"
+                className="h-7 w-7 text-[#38BDF8]"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M4.5 15A9.5 9.5 0 0 1 23.5 15"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M8.5 16A5.5 5.5 0 0 1 19.5 16"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeOpacity="0.6"
+                />
+                <circle cx="14" cy="17.5" r="2.6" fill="#38BDF8" />
+              </svg>
+              <span className="text-xl font-extrabold tracking-tight text-[#F8FAFC]">
+                Vig<span className="text-[#38BDF8]">IA</span>
+              </span>
+            </div>
+
+            <span className="hidden h-5 w-px bg-[#1E293B] sm:inline-block" />
+
+            <label className="sr-only" htmlFor="zone-select">
+              Zona monitoreada
+            </label>
+            <select
+              id="zone-select"
+              value={selectedZone}
+              onChange={(event) =>
+                setSelectedZone(event.target.value as ZoneName)
+              }
+              className="rounded-xl border border-[#1E293B] bg-[#0B1120] px-3 py-1.5 text-sm font-medium text-[#F8FAFC] outline-none transition hover:border-[#334155] focus:border-[#38BDF8]"
+            >
+              {zone.available_zones.map((zoneOption) => (
+                <option key={zoneOption} value={zoneOption}>
+                  {zoneOption}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Centro: Badge de Alerta SMN CAP */}
+          <div
+            className={`inline-flex items-center gap-2 self-start rounded-full border px-3.5 py-1.5 text-xs font-semibold lg:self-center ${alertStyle.pill}`}
+            title={alert.summary}
+          >
+            <span className="relative flex h-2 w-2">
+              <span
+                className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${alertStyle.dot}`}
+              />
+              <span
+                className={`relative inline-flex h-2 w-2 rounded-full ${alertStyle.dot}`}
+              />
+            </span>
+            <span className="tracking-wide">{alert.label}</span>
+            <span className="opacity-50">·</span>
+            <span className="text-[#F8FAFC]/90">{alert.title}</span>
+            <span className="hidden opacity-50 sm:inline">·</span>
+            <span className="hidden font-mono-tabular font-normal text-[#F8FAFC]/75 sm:inline">
+              Hasta {alert.valid_until}
+            </span>
+          </div>
+
+          {/* Derecha: Timestamp + estado de conexión */}
+          <div className="flex items-center justify-between gap-3 text-xs lg:justify-end">
+            <span className="font-mono-tabular text-[#94A3B8]">
+              Última act.: {zone.last_updated_relative} (
+              {formatObservedTime(zone.observed_at)} hs)
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                status === 'live'
+                  ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
+                  : status === 'loading'
+                    ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8]'
+                    : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  status === 'live'
+                    ? 'bg-[#10B981]'
+                    : status === 'loading'
+                      ? 'bg-[#38BDF8]'
+                      : 'bg-[#F59E0B]'
+                }`}
+              />
+              {status === 'live'
+                ? 'En vivo'
+                : status === 'loading'
+                  ? 'Sync…'
+                  : 'Fallback'}
+            </span>
+          </div>
+        </header>
+
+        {/* 2 & 3. Main Area (~65% Mapa Táctico | ~35% Sidebar Derecho) */}
+        <main className="grid gap-4 lg:grid-cols-[minmax(0,1.85fr)_minmax(340px,1fr)]">
+          <TacticalMap
+            zoneName={zone.name}
+            center={zone.center}
+            layers={layers}
+          />
+
+          <aside className="flex flex-col gap-4">
+            {/* Módulo A: Predicción de Suspensiones */}
+            <section className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#F8FAFC]">
+                    Predicción de Suspensiones
+                  </h2>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    IA + Análogos Históricos (ERA5 · pgvector)
+                  </p>
+                </div>
+                <span className="font-mono-tabular rounded-md border border-[#1E293B] bg-[#0B1120] px-2 py-0.5 text-[10px] font-medium text-[#38BDF8]">
+                  KNN k=20
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {predictions.map((item) => {
+                  const st = ALERT_BADGE[item.severity];
+                  return (
+                    <article
+                      key={item.id}
+                      className={`rounded-xl border border-[#1E293B] border-l-[3px] bg-[#0B1120]/70 p-3 ${st.borderLeft}`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="truncate text-sm font-semibold text-[#F8FAFC]">
+                            {item.activity}
+                          </h3>
+                          <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                            Impacto en{' '}
+                            <span className="font-mono-tabular text-[#F8FAFC]">
+                              ~{item.lead_time_min} min
+                            </span>
+                          </p>
+                          <p className="mt-1 text-[11px] text-[#64748B]">
+                            {item.evidence}
+                          </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p
+                            className={`font-mono-tabular text-xl font-bold leading-none ${st.text}`}
+                          >
+                            {item.probability_pct}%
+                          </p>
+                          <p className="mt-1 text-[10px] text-[#94A3B8]">
+                            {item.label}
+                          </p>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Módulo B: Consenso Multi-Modelo */}
+            <section className="flex-1 rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-[#F8FAFC]">
+                    Consenso Multi-Modelo
+                  </h2>
+                  <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                    {consensus.summary}
+                  </p>
+                </div>
+                <ConfidenceRing pct={consensus.confidence_pct} />
+              </div>
+
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1E293B] text-[11px] text-[#64748B]">
+                      <th className="py-2 pr-2 font-medium">Modelo</th>
+                      <th className="py-2 pr-2 font-medium">Lluvia</th>
+                      <th className="py-2 pr-2 font-medium">Ráfagas</th>
+                      <th className="py-2 text-right font-medium">Acuerdo</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1E293B]/60">
+                    {consensus.models.map((model) => {
+                      const ag = AGREEMENT_LABEL[model.agreement];
+                      return (
+                        <tr key={model.name}>
+                          <td className="py-2.5 pr-2 font-semibold text-[#F8FAFC]">
+                            {model.name}
+                          </td>
+                          <td className="font-mono-tabular py-2.5 pr-2 text-[#94A3B8]">
+                            {model.rain_mmh} mm/h
+                          </td>
+                          <td className="font-mono-tabular py-2.5 pr-2 text-[#94A3B8]">
+                            {model.gusts_kmh} km/h
+                          </td>
+                          <td className="py-2.5 text-right">
+                            <span className="inline-flex items-center gap-1.5 text-[#F8FAFC]">
+                              <span
+                                className={`h-2 w-2 rounded-full ${ag.dot}`}
+                              />
+                              {ag.text}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </aside>
+        </main>
+
+        {/* 4. Bottom Strip — Variables Críticas */}
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <article className="flex items-center justify-between gap-3 rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+            <div>
+              <p className="text-xs font-medium text-[#94A3B8]">
+                Caída de presión (3h)
+              </p>
+              <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-[#F8FAFC]">
+                {vars.pressure_delta_3h.value > 0 ? '+' : ''}
+                {vars.pressure_delta_3h.value}{' '}
+                <span className="text-sm font-medium text-[#94A3B8]">
+                  {vars.pressure_delta_3h.unit}
+                </span>
+              </p>
+              <p className="mt-1 text-[11px] text-[#64748B]">{trendLabel}</p>
+            </div>
+            <PressureSparkline
+              series={vars.pressure_delta_3h.series}
+              trend={vars.pressure_delta_3h.trend}
+            />
+          </article>
+
+          <article className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+            <p className="text-xs font-medium text-[#94A3B8]">
+              Lluvia acumulada (72h)
+            </p>
+            <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-[#F8FAFC]">
+              {vars.rain_accum_72h.value}{' '}
+              <span className="text-sm font-medium text-[#94A3B8]">
+                {vars.rain_accum_72h.unit}
+              </span>
+            </p>
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              {vars.rain_accum_72h.status}
+            </p>
+          </article>
+
+          <article className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+            <p className="text-xs font-medium text-[#94A3B8]">
+              Ráfagas estimadas
+            </p>
+            <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-[#F8FAFC]">
+              {vars.estimated_gusts.value}{' '}
+              <span className="text-sm font-medium text-[#94A3B8]">
+                {vars.estimated_gusts.unit}
+              </span>
+            </p>
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              Sector{' '}
+              <span className="font-mono-tabular text-[#F8FAFC]">
+                {vars.estimated_gusts.direction}
+              </span>
+            </p>
+          </article>
+
+          <article className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+            <p className="text-xs font-medium text-[#94A3B8]">
+              Calidad del aire / Visibilidad
+            </p>
+            <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-[#F8FAFC]">
+              {vars.air_quality_visibility.visibility_km}{' '}
+              <span className="text-sm font-medium text-[#94A3B8]">km</span>
+            </p>
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              PM2.5{' '}
+              <span className="font-mono-tabular text-[#F8FAFC]">
+                {vars.air_quality_visibility.pm25}{' '}
+                {vars.air_quality_visibility.pm25_unit}
+              </span>{' '}
+              · {vars.air_quality_visibility.status}
+            </p>
+          </article>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export default App;

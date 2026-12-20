@@ -1,0 +1,194 @@
+import os
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from typing import Dict, Any, List, Optional, Tuple
+
+import httpx
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Configurar la URL real del feed CAP del SMN en .env si difiere
+SMN_CAP_FEED_URL = os.getenv(
+    "SMN_CAP_FEED_URL",
+    "https://www.smn.gob.ar/sites/default/files/alerts/feed.xml",
+)
+
+CACHE_TTL_SECONDS = 300  # 5 minutos
+_CACHE: Dict[str, Any] = {
+    "timestamp": 0.0,
+    "alerts": [],
+}
+
+# Prioridad de severidad para mostrar siempre la más grave si se superponen
+LEVEL_RANK = {"green": 0, "yellow": 1, "orange": 2, "red": 3}
+
+LEVEL_LABELS = {
+    "green": "SIN ALERTAS",
+    "yellow": "ALERTA AMARILLA",
+    "orange": "ALERTA NARANJA",
+    "red": "ALERTA ROJA",
+}
+
+
+def _strip_ns(tag: str) -> str:
+    """Elimina el namespace XML de una etiqueta."""
+    return tag.split("}", 1)[-1] if "}" in tag else tag
+
+
+def _parse_polygon(polygon_str: str) -> List[Tuple[float, float]]:
+    """Convierte un string CAP 'lat,lon lat,lon ...' en una lista de tuplas."""
+    pts: List[Tuple[float, float]] = []
+    for pair in polygon_str.strip().split():
+        parts = pair.split(",")
+        if len(parts) == 2:
+            try:
+                pts.append((float(parts[0]), float(parts[1])))
+            except ValueError:
+                continue
+    return pts
+
+
+def _point_in_polygon(lat: float, lon: float, polygon: List[Tuple[float, float]]) -> bool:
+    """Algoritmo ray-casting simple para validar si (lat, lon) está dentro del polígono."""
+    n = len(polygon)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        lat_i, lon_i = polygon[i]
+        lat_j, lon_j = polygon[j]
+        intersects = ((lon_i > lon) != (lon_j > lon)) and (
+            lat < (lat_j - lat_i) * (lon - lon_i) / ((lon_j - lon_i) or 1e-12) + lat_i
+        )
+        if intersects:
+            inside = not inside
+        j = i
+    return inside
+
+
+def _map_cap_level(severity: str, event: str = "", headline: str = "") -> str:
+    """Traduce severity/título CAP a los niveles de semáforo de VigIA."""
+    text = f"{severity} {event} {headline}".lower()
+    if "extreme" in text or "roja" in text:
+        return "red"
+    if "severe" in text or "naranja" in text:
+        return "orange"
+    if "moderate" in text or "amarilla" in text:
+        return "yellow"
+    return "green"
+
+
+def _format_valid_until(expires_iso: Optional[str]) -> str:
+    if not expires_iso:
+        return "23:59 hs"
+    try:
+        dt = datetime.fromisoformat(expires_iso.replace("Z", "+00:00"))
+        return f"{dt.hour:02d}:{dt.minute:02d} hs"
+    except ValueError:
+        return "23:59 hs"
+
+
+def _parse_cap_xml(xml_text: str) -> List[Dict[str, Any]]:
+    """Extrae alertas CAP desde un XML directo o un feed RSS/Atom que las envuelva."""
+    alerts: List[Dict[str, Any]] = []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return alerts
+
+    for elem in root.iter():
+        if _strip_ns(elem.tag) != "info":
+            continue
+
+        event = ""
+        headline = ""
+        description = ""
+        severity = ""
+        expires = ""
+        polygons: List[List[Tuple[float, float]]] = []
+
+        for child in elem:
+            tag = _strip_ns(child.tag)
+            text = (child.text or "").strip()
+            if tag == "event":
+                event = text
+            elif tag == "headline":
+                headline = text
+            elif tag == "description":
+                description = text
+            elif tag == "severity":
+                severity = text
+            elif tag == "expires":
+                expires = text
+            elif tag == "area":
+                for area_child in child:
+                    if _strip_ns(area_child.tag) == "polygon" and area_child.text:
+                        poly = _parse_polygon(area_child.text)
+                        if poly:
+                            polygons.append(poly)
+
+        level = _map_cap_level(severity, event, headline)
+        if level != "green":
+            alerts.append({
+                "level": level,
+                "label": LEVEL_LABELS[level],
+                "title": event or headline or "Alerta meteorológica",
+                "valid_until": _format_valid_until(expires),
+                "summary": description or headline or "Alerta oficial emitida vía feed CAP.",
+                "polygons": polygons,
+            })
+    return alerts
+
+
+async def fetch_active_cap_alerts(client: httpx.AsyncClient) -> List[Dict[str, Any]]:
+    """Obtiene las alertas CAP activas usando caché en memoria de 5 minutos."""
+    now = time.time()
+    if now - _CACHE["timestamp"] < CACHE_TTL_SECONDS:
+        return _CACHE["alerts"]
+
+    try:
+        resp = await client.get(SMN_CAP_FEED_URL, timeout=8.0, follow_redirects=True)
+        resp.raise_for_status()
+        parsed = _parse_cap_xml(resp.text)
+        _CACHE["alerts"] = parsed
+        _CACHE["timestamp"] = now
+        return parsed
+    except (httpx.HTTPError, ET.ParseError):
+        # Si falla la red, devolvemos la última caché válida sin romper el dashboard
+        return _CACHE["alerts"]
+
+
+async def get_alert_for_coord(
+    client: httpx.AsyncClient,
+    lat: float,
+    lon: float,
+    fallback_level: str = "green",
+    fallback_summary: str = "Sin alertas oficiales activas para la zona seleccionada.",
+) -> Dict[str, Any]:
+    """Devuelve la alerta de mayor severidad cuyo polígono contenga (lat, lon)."""
+    alerts = await fetch_active_cap_alerts(client)
+    matching = [
+        a for a in alerts
+        if not a["polygons"] or any(_point_in_polygon(lat, lon, poly) for poly in a["polygons"])
+    ]
+
+    if matching:
+        top = max(matching, key=lambda x: LEVEL_RANK.get(x["level"], 0))
+        return {
+            "level": top["level"],
+            "label": top["label"],
+            "title": top["title"],
+            "valid_until": top["valid_until"],
+            "summary": top["summary"],
+        }
+
+    return {
+        "level": fallback_level,
+        "label": LEVEL_LABELS.get(fallback_level, "SIN ALERTAS"),
+        "title": "Vigilancia meteorológica" if fallback_level != "green" else "Condiciones normales",
+        "valid_until": "23:59 hs",
+        "summary": fallback_summary,
+    }

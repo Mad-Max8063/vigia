@@ -1,0 +1,310 @@
+import asyncio
+import time
+from datetime import datetime, timezone, timedelta
+from typing import Dict, Any, List
+import httpx
+import psycopg
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from backend.analog_engine import DATABASE_URL, build_live_vector, predict_suspensions_from_analogs
+from backend.osint_feeds import get_osint_layers
+from backend.smn_cap import get_alert_for_coord
+
+DASHBOARD_CACHE_TTL = 120  # 2 minutos por zona para evitar rate-limits en Open-Meteo
+_DASHBOARD_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+
+app = FastAPI(title="VigIA API", version="0.1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # En producción restringir al dominio de Vercel
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+ZONES: Dict[str, Dict[str, Any]] = {
+    "AMBA_OESTE": {"name": "AMBA Oeste", "coords": [-34.6534, -58.6197]},
+    "AEP": {"name": "Aeroparque (AEP)", "coords": [-34.559, -58.416]},
+    "EZE": {"name": "Ezeiza (EZE)", "coords": [-34.8222, -58.5358]},
+    "CABA_NORTE": {"name": "CABA Norte", "coords": [-34.545, -58.46]},
+}
+
+AVAILABLE_ZONE_NAMES = [z["name"] for z in ZONES.values()]
+
+# Mapeo inverso para aceptar tanto ID como nombre desde el selector
+def resolve_zone(zone_input: str) -> tuple[str, Dict[str, Any]]:
+    for key, val in ZONES.items():
+        if zone_input.upper() == key or zone_input.lower() == val["name"].lower():
+            return key, val
+    return "AMBA_OESTE", ZONES["AMBA_OESTE"]
+
+
+async def fetch_open_meteo_model(
+    client: httpx.AsyncClient, lat: float, lon: float, model: str
+) -> Dict[str, Any]:
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure",
+        "hourly": "precipitation,surface_pressure",
+        "past_days": 3,
+        "forecast_days": 1,
+        "models": model,
+        "timezone": "America/Argentina/Buenos_Aires",
+    }
+    resp = await client.get(url, params=params, timeout=12.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
+async def fetch_air_quality(
+    client: httpx.AsyncClient, lat: float, lon: float
+) -> Dict[str, Any]:
+    url = "https://air-quality-api.open-meteo.com/v1/air-quality"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "pm2_5",
+        "timezone": "America/Argentina/Buenos_Aires",
+    }
+    resp = await client.get(url, params=params, timeout=12.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def deg_to_cardinal(deg: float) -> str:
+    dirs = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"]
+    return dirs[int((deg + 22.5) // 45) % 8]
+
+
+@app.get("/health")
+async def health_check() -> Dict[str, Any]:
+    db_ok = False
+    snapshots_count = 0
+    try:
+        with psycopg.connect(DATABASE_URL, connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM weather_snapshots;")
+                snapshots_count = int(cur.fetchone()[0])
+                db_ok = True
+    except Exception:
+        db_ok = False
+
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": "connected" if db_ok else "unavailable",
+        "era5_snapshots": snapshots_count,
+        "cached_zones": list(_DASHBOARD_CACHE.keys()),
+    }
+
+
+@app.get("/api/v1/dashboard")
+async def get_dashboard(
+    zone: str = Query("AMBA Oeste"),
+    refresh: bool = Query(False),
+) -> Dict[str, Any]:
+    zone_id, zone_info = resolve_zone(zone)
+    now_mono = time.monotonic()
+
+    if not refresh and zone_id in _DASHBOARD_CACHE:
+        cached_at, cached_payload = _DASHBOARD_CACHE[zone_id]
+        if (now_mono - cached_at) < DASHBOARD_CACHE_TTL:
+            return cached_payload
+
+    lat, lon = zone_info["coords"]
+
+    async with httpx.AsyncClient() as client:
+        try:
+            ecmwf, gfs, icon, air = await asyncio.gather(
+                fetch_open_meteo_model(client, lat, lon, "ecmwf_ifs025"),
+                fetch_open_meteo_model(client, lat, lon, "gfs_seamless"),
+                fetch_open_meteo_model(client, lat, lon, "icon_seamless"),
+                fetch_air_quality(client, lat, lon),
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Error consultando Open-Meteo: {exc}")
+
+    models_raw = [("ECMWF", ecmwf), ("GFS", gfs), ("ICON", icon)]
+    models_out: List[Dict[str, Any]] = []
+    rains, gusts = [], []
+
+    for name, payload in models_raw:
+        cur = payload.get("current", {})
+        rain = round(float(cur.get("precipitation", 0.0)), 1)
+        gust = round(float(cur.get("wind_gusts_10m", 0.0)), 0)
+        rains.append(rain)
+        gusts.append(gust)
+        models_out.append({
+            "name": name,
+            "rain_mmh": rain,
+            "gusts_kmh": int(gust),
+            "agreement": "high",  # Se recalcula abajo
+        })
+
+    # Consenso simple basado en dispersión de lluvia y ráfagas
+    rain_spread = max(rains) - min(rains)
+    gust_spread = max(gusts) - min(gusts)
+    confidence = max(40, min(98, int(100 - (rain_spread * 3 + gust_spread * 0.8))))
+
+    for m in models_out:
+        diff = abs(m["rain_mmh"] - (sum(rains) / len(rains)))
+        m["agreement"] = "high" if diff < 3 else "medium" if diff < 8 else "low"
+
+    # Variables críticas desde ECMWF (referencia principal)
+    ec_hourly = ecmwf.get("hourly", {})
+    pressures = ec_hourly.get("surface_pressure", [])
+    hourly_precip = ec_hourly.get("precipitation", [])
+    precip_24h = sum(p for p in hourly_precip[-24:] if p is not None)
+    precip_72h = sum(p for p in hourly_precip[-72:] if p is not None)
+    recent_pressures = [round(p, 1) for p in pressures[-5:]] if len(pressures) >= 5 else [1012.0, 1011.5, 1011.0, 1010.5, 1010.0]
+    pressure_delta = round(recent_pressures[-1] - recent_pressures[0], 1)
+
+    cur_ec = ecmwf.get("current", {})
+    gust_val = int(round(max(gusts)))
+    gust_dir = deg_to_cardinal(float(cur_ec.get("wind_direction_10m", 225)))
+
+    pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
+    vis_km = 4.5 if pm25 > 35 else 8.0 if pm25 > 20 else 10.0
+    air_status = "Humo / Bruma moderada" if pm25 > 35 else "Bruma leve" if pm25 > 20 else "Aire limpio"
+
+    art_now = datetime.now(timezone(timedelta(hours=-3)))
+
+    fallback_alert_level = "yellow" if gust_val > 50 or max(rains) > 10 else "green"
+    fallback_alert_summary = (
+        "Vigilancia preliminar por ráfagas o lluvia estimada en modelos en vivo."
+        if fallback_alert_level == "yellow"
+        else "Sin alertas oficiales activas para la zona seleccionada."
+    )
+    async with httpx.AsyncClient() as ext_client:
+        smn_cap_alert, osint_layers = await asyncio.gather(
+            get_alert_for_coord(
+                ext_client,
+                lat,
+                lon,
+                fallback_level=fallback_alert_level,
+                fallback_summary=fallback_alert_summary,
+            ),
+            get_osint_layers(
+                ext_client,
+                lat,
+                lon,
+                max_rain=max(rains),
+                vis_km=vis_km,
+            ),
+        )
+
+    # Predicción por análogos históricos ERA5 en pgvector (fallback a heurística si falla o no hay datos)
+    suspension_predictions: List[Dict[str, Any]] = []
+    live_vec = build_live_vector(
+        zone_id=zone_id,
+        temp_c=float(cur_ec.get("temperature_2m", 20.0)),
+        humidity_pct=float(cur_ec.get("relative_humidity_2m", 60.0)),
+        pressure_hpa=float(cur_ec.get("surface_pressure", recent_pressures[-1])),
+        pressure_delta_3h=pressure_delta,
+        wind_speed_kmh=float(cur_ec.get("wind_speed_10m", 10.0)),
+        wind_gust_kmh=float(gust_val),
+        wind_dir_deg=float(cur_ec.get("wind_direction_10m", 225.0)),
+        rain_1h_mm=float(cur_ec.get("precipitation", 0.0)),
+        rain_24h_mm=float(precip_24h),
+        rain_72h_mm=float(precip_72h),
+        cape_jkg=0.0,
+        pm25=pm25,
+        visibility_m=vis_km * 1000.0,
+        observed_at=art_now,
+    )
+    if live_vec is not None:
+        try:
+            suspension_predictions = predict_suspensions_from_analogs(zone_id, live_vec)
+        except Exception as exc:
+            print(f"[analog_engine] Error consultando pgvector, usando heurística: {exc}")
+
+    if not suspension_predictions:
+        suspension_predictions = [
+            {
+                "id": "flights_aep",
+                "activity": "Vuelos / Aeroparque",
+                "severity": "red" if gust_val > 75 else "orange" if gust_val > 55 else "yellow" if gust_val > 35 else "green",
+                "probability_pct": min(95, max(5, int(gust_val * 0.9))),
+                "label": "prob. de demoras",
+                "lead_time_min": 45,
+                "evidence": "Heurística inicial (fallback sin respuesta de pgvector ERA5)",
+            },
+            {
+                "id": "outdoor_events",
+                "activity": "Eventos / Fútbol al aire libre",
+                "severity": "red" if max(rains) > 20 else "orange" if max(rains) > 8 else "green",
+                "probability_pct": min(95, max(5, int(max(rains) * 3.5))),
+                "label": "riesgo de suspensión",
+                "lead_time_min": 30,
+                "evidence": "Basado en tasa de precipitación multi-modelo",
+            },
+            {
+                "id": "transport_flood",
+                "activity": "Transporte / Anegamientos",
+                "severity": "orange" if precip_72h > 80 else "yellow" if precip_72h > 40 else "green",
+                "probability_pct": min(90, max(5, int(precip_72h * 0.7))),
+                "label": "riesgo de cortes",
+                "lead_time_min": 60,
+                "evidence": f"Lluvia acumulada 72h: {round(precip_72h, 1)} mm",
+            },
+        ]
+
+    payload: Dict[str, Any] = {
+        "zone": {
+            "id": zone_id,
+            "name": zone_info["name"],
+            "available_zones": AVAILABLE_ZONE_NAMES,
+            "center": [lat, lon],
+            "last_updated_relative": "en vivo",
+            "observed_at": art_now.isoformat(),
+        },
+        "smn_cap_alert": smn_cap_alert,
+        "map_layers": {
+            "radar_live": {
+                "active": True,
+                "max_dbz": 52 if max(rains) > 15 else 28 if max(rains) > 2 else 10,
+                "cell_label": "Celda activa" if max(rains) > 10 else "Sin eco severo",
+                "movement": f"{gust_dir} ({int(gust_val * 0.6)} km/h)",
+            },
+            "lightning": {
+                "active": osint_layers["lightning_30km"] > 0,
+                "strikes_30km_last_15m": osint_layers["lightning_30km"],
+            },
+            "air_quality_smoke": {"active": False, "pm25": pm25, "status": air_status},
+            "public_cameras": {
+                "active": True,
+                "pins": osint_layers["cameras"],
+            },
+        },
+        "suspension_predictions": suspension_predictions,
+        "multi_model_consensus": {
+            "confidence_pct": confidence,
+            "summary": "Alta coincidencia" if confidence >= 75 else "Dispersión moderada entre modelos",
+            "models": models_out,
+        },
+        "critical_variables": {
+            "pressure_delta_3h": {
+                "value": pressure_delta,
+                "unit": "hPa",
+                "trend": "down" if pressure_delta < -0.5 else "up" if pressure_delta > 0.5 else "steady",
+                "series": recent_pressures,
+            },
+            "rain_accum_72h": {
+                "value": round(precip_72h, 1),
+                "unit": "mm",
+                "status": "Saturación alta" if precip_72h > 80 else "Saturación media" if precip_72h > 35 else "Suelo normal",
+            },
+            "estimated_gusts": {"value": gust_val, "unit": "km/h", "direction": gust_dir},
+            "air_quality_visibility": {
+                "pm25": pm25,
+                "pm25_unit": "µg/m³",
+                "visibility_km": vis_km,
+                "status": air_status,
+            },
+        },
+    }
+    _DASHBOARD_CACHE[zone_id] = (time.monotonic(), payload)
+    return payload

@@ -1,0 +1,114 @@
+export type ZoneName =
+  | 'AMBA Oeste'
+  | 'Aeroparque (AEP)'
+  | 'Ezeiza (EZE)'
+  | 'CABA Norte';
+
+export type AlertLevel = 'green' | 'yellow' | 'orange' | 'red';
+
+export type AgreementLevel = 'high' | 'medium' | 'low';
+
+export interface ZoneInfo {
+  id: string;
+  name: ZoneName;
+  available_zones: ZoneName[];
+  center: [number, number];
+  last_updated_relative: string;
+  observed_at: string;
+}
+
+export interface SmnCapAlert {
+  level: AlertLevel;
+  label: string;
+  title: string;
+  valid_until: string;
+  summary: string;
+}
+
+export interface PublicCameraPin {
+  id: string;
+  name: string;
+  coords: [number, number];
+  status: string;
+  visibility_km: number;
+  caption: string;
+}
+
+export interface MapLayers {
+  radar_live: {
+    active: boolean;
+    max_dbz: number;
+    cell_label: string;
+    movement: string;
+  };
+  lightning: {
+    active: boolean;
+    strikes_30km_last_15m: number;
+  };
+  air_quality_smoke: {
+    active: boolean;
+    pm25: number;
+    status: string;
+  };
+  public_cameras: {
+    active: boolean;
+    pins: PublicCameraPin[];
+  };
+}
+
+export interface SuspensionPrediction {
+  id: string;
+  activity: string;
+  severity: AlertLevel;
+  probability_pct: number;
+  label: string;
+  lead_time_min: number;
+  evidence: string;
+}
+
+export interface ForecastModelEntry {
+  name: string;
+  rain_mmh: number;
+  gusts_kmh: number;
+  agreement: AgreementLevel;
+}
+
+export interface MultiModelConsensus {
+  confidence_pct: number;
+  summary: string;
+  models: ForecastModelEntry[];
+}
+
+export interface CriticalVariables {
+  pressure_delta_3h: {
+    value: number;
+    unit: string;
+    trend: 'up' | 'down' | 'stable' | 'steady';
+    series: number[];
+  };
+  rain_accum_72h: {
+    value: number;
+    unit: string;
+    status: string;
+  };
+  estimated_gusts: {
+    value: number;
+    unit: string;
+    direction: string;
+  };
+  air_quality_visibility: {
+    pm25: number;
+    pm25_unit: string;
+    visibility_km: number;
+    status: string;
+  };
+}
+
+export interface WeatherDashboardData {
+  zone: ZoneInfo;
+  smn_cap_alert: SmnCapAlert;
+  map_layers: MapLayers;
+  suspension_predictions: SuspensionPrediction[];
+  multi_model_consensus: MultiModelConsensus;
+  critical_variables: CriticalVariables;
+}
