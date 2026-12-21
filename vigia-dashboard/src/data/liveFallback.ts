@@ -57,7 +57,7 @@ async function fetchModel(
     current: 'precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure',
     hourly: 'precipitation,surface_pressure,cloud_cover,wind_gusts_10m',
     past_days: '3',
-    forecast_days: '1',
+    forecast_days: '2',
     models: model,
     timezone: 'America/Argentina/Buenos_Aires',
   });
@@ -136,26 +136,6 @@ export async function fetchLiveOpenMeteo(
     model.agreement = diff < 3 ? 'high' : diff < 8 ? 'medium' : 'low';
   }
 
-  const hourlyPressures = (ecmwf.hourly?.surface_pressure ?? []).filter(
-    (v): v is number => typeof v === 'number'
-  );
-  const recentPressures =
-    hourlyPressures.length >= 5
-      ? hourlyPressures.slice(-5).map((p) => Math.round(p * 10) / 10)
-      : [1012, 1011.5, 1011, 1010.5, 1010];
-  const pressureDelta =
-    Math.round(
-      (recentPressures[recentPressures.length - 1] - recentPressures[0]) * 10
-    ) / 10;
-
-  const precip72h =
-    Math.round(
-      (ecmwf.hourly?.precipitation ?? [])
-        .slice(-72)
-        .reduce<number>((acc, p) => acc + (p ?? 0), 0) * 10
-    ) / 10;
-
-  // Extraer próximas 6 horas reales desde ECMWF
   const times = ecmwf.hourly?.time ?? [];
   const cloudsArr = ecmwf.hourly?.cloud_cover ?? [];
   const rainArr = ecmwf.hourly?.precipitation ?? [];
@@ -164,6 +144,27 @@ export async function fetchLiveOpenMeteo(
   const nowMs = Date.now();
   let startIdx = times.findIndex((t) => new Date(t).getTime() >= nowMs);
   if (startIdx < 0) startIdx = Math.max(0, times.length - 6);
+  const pastEnd = Math.max(1, startIdx + 1);
+
+  const recentPressuresRaw = pressArr
+    .slice(Math.max(0, pastEnd - 5), pastEnd)
+    .filter((v): v is number => typeof v === 'number');
+  const recentPressures =
+    recentPressuresRaw.length >= 2
+      ? recentPressuresRaw.map((p) => Math.round(p * 10) / 10)
+      : [1012, 1011.5, 1011, 1010.5, 1010];
+  const pressureDelta =
+    Math.round(
+      (recentPressures[recentPressures.length - 1] - recentPressures[0]) * 10
+    ) / 10;
+
+  const precip72h =
+    Math.round(
+      rainArr
+        .slice(Math.max(0, pastEnd - 72), pastEnd)
+        .reduce<number>((acc, p) => acc + (p ?? 0), 0) * 10
+    ) / 10;
+
   const forecastNext6h: HourlyForecastPoint[] = [];
   for (let i = 0; i < 6 && startIdx + i < times.length; i++) {
     const idx = startIdx + i;

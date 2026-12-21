@@ -19,11 +19,23 @@ _DASHBOARD_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
 app = FastAPI(title="VigIA API", version="0.1.0")
 
+_DEFAULT_ORIGINS = [
+    "https://vigia-dashboard-two.vercel.app",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+_ENV_ORIGINS = os.getenv("CORS_ORIGINS", "").strip()
+ALLOWED_ORIGINS = (
+    [o.strip() for o in _ENV_ORIGINS.split(",") if o.strip()]
+    if _ENV_ORIGINS
+    else _DEFAULT_ORIGINS
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # En producción restringir al dominio de Vercel
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -54,7 +66,7 @@ async def fetch_open_meteo_model(
         "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure",
         "hourly": "precipitation,surface_pressure,cloud_cover,wind_gusts_10m",
         "past_days": 3,
-        "forecast_days": 1,
+        "forecast_days": 2,
         "models": model,
         "timezone": "America/Argentina/Buenos_Aires",
     }
@@ -244,26 +256,36 @@ async def get_dashboard(
     hourly_times = ec_hourly.get("time", [])
     hourly_clouds = ec_hourly.get("cloud_cover", [])
     hourly_gusts = ec_hourly.get("wind_gusts_10m", [])
-    precip_24h = sum(p for p in hourly_precip[-24:] if p is not None)
-    precip_72h = sum(p for p in hourly_precip[-72:] if p is not None)
-    recent_pressures = [round(p, 1) for p in pressures[-5:]] if len(pressures) >= 5 else [1012.0, 1011.5, 1011.0, 1010.5, 1010.0]
-    pressure_delta = round(recent_pressures[-1] - recent_pressures[0], 1)
 
     art_now = datetime.now(timezone(timedelta(hours=-3)))
-    forecast_next_6h: List[Dict[str, Any]] = []
+    now_naive = art_now.replace(tzinfo=None)
+    now_idx = len(hourly_times) - 6 if len(hourly_times) >= 6 else len(hourly_times)
     if hourly_times:
-        start_idx = max(0, len(hourly_times) - 6)
-        now_naive = art_now.replace(tzinfo=None)
         for i, t_str in enumerate(hourly_times):
             try:
-                dt_item = datetime.fromisoformat(t_str)
-                if dt_item >= now_naive:
-                    start_idx = i
+                if datetime.fromisoformat(t_str) >= now_naive:
+                    now_idx = i
                     break
             except ValueError:
                 continue
+
+    # Acumulados reales hasta la hora actual (sin mezclar horas futuras)
+    past_end = max(1, now_idx + 1) if hourly_times else len(hourly_precip)
+    precip_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
+    precip_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
+    recent_pressures = (
+        [round(p, 1) for p in pressures[max(0, past_end - 5):past_end] if p is not None]
+        if len(pressures) >= 5
+        else [1012.0, 1011.5, 1011.0, 1010.5, 1010.0]
+    )
+    if len(recent_pressures) < 2:
+        recent_pressures = [1012.0, 1011.5, 1011.0, 1010.5, 1010.0]
+    pressure_delta = round(recent_pressures[-1] - recent_pressures[0], 1)
+
+    forecast_next_6h: List[Dict[str, Any]] = []
+    if hourly_times:
         for step in range(6):
-            idx = start_idx + step
+            idx = now_idx + step
             if idx >= len(hourly_times):
                 break
             raw_t = hourly_times[idx]
