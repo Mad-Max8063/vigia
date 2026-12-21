@@ -138,6 +138,13 @@ export function TacticalMap({
 }: TacticalMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const simPhaseRef = useRef<number>(0);
+  const simIntensityRef = useRef<number>(0.12);
+  const simTargetRef = useRef<{ intensityBoost: number; gustKmh: number }>({
+    intensityBoost: 0.12,
+    gustKmh: windSpeedKmh,
+  });
+  const redrawSimRef = useRef<(() => void) | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const cloudsLayerRef = useRef<L.TileLayer | null>(null);
   const radarLayerRef = useRef<L.TileLayer | null>(null);
@@ -287,19 +294,8 @@ export function TacticalMap({
     }
   }, [forecastOffsetHours]);
 
-  // Simulador visual georreferenciado estilo SINARAME ZH MAX [dBZ] (acompaña pan y zoom de Leaflet al píxel)
+  // Actualizar objetivos del simulador sin reiniciar ni hacer saltar el canvas cuando Play avanza +1h..+6h
   useEffect(() => {
-    const canvas = simCanvasRef.current;
-    const map = mapRef.current;
-    if (!canvas || !map) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    if (!activeLayers.simulation) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      return;
-    }
-
     const ptIdx = Math.min(
       Math.max(0, forecastOffsetHours),
       Math.max(0, forecastNext6h.length - 1)
@@ -309,7 +305,6 @@ export function TacticalMap({
     const rainMm = activePoint?.rain_mm ?? 0;
     const gustKmh = activePoint?.gusts_kmh ?? windSpeedKmh;
 
-    // Calibración realista: día seco = ecos débiles azul/verde translúcidos; lluvia fuerte = rojo/magenta/blanco
     const intensityBoost =
       rainMm >= 10
         ? 0.34
@@ -319,11 +314,38 @@ export function TacticalMap({
             ? 0.12
             : 0.02 + (cloudPct / 100) * 0.08;
 
+    simTargetRef.current = { intensityBoost, gustKmh };
+
+    // En pausa, al elegir una hora manualmente, posicionar y redibujar el cuadro estático
+    if (!isPlaying && activeLayers.simulation) {
+      simPhaseRef.current = forecastOffsetHours * 2.2;
+      simIntensityRef.current = intensityBoost;
+      redrawSimRef.current?.();
+    }
+  }, [
+    forecastOffsetHours,
+    forecastNext6h,
+    windSpeedKmh,
+    isPlaying,
+    activeLayers.simulation,
+  ]);
+
+  // Simulador visual georreferenciado estilo SINARAME ZH MAX [dBZ] (continuo y sin saltos entre horas)
+  useEffect(() => {
+    const canvas = simCanvasRef.current;
+    const map = mapRef.current;
+    if (!canvas || !map) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (!activeLayers.simulation) {
+      redrawSimRef.current = null;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
     const bearingDeg = CARDINAL_TO_BEARING_DEG[windDirection] ?? 45;
     const rad = ((bearingDeg - 90) * Math.PI) / 180;
-    const speed = Math.max(0.03, (gustKmh / 28) * 0.045);
-    const vx = Math.cos(rad) * speed;
-    const vy = Math.sin(rad) * speed;
 
     // Radio real del radar SINARAME sobre el terreno (80 km alrededor del centro de zona)
     const radarRadiusKm = 80;
@@ -375,7 +397,7 @@ export function TacticalMap({
     };
 
     let rafId = 0;
-    let t = forecastOffsetHours * 1.4;
+    let lastNow = performance.now();
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -385,16 +407,23 @@ export function TacticalMap({
       }
     };
 
-    const drawFrame = (advance: boolean) => {
+    const drawFrame = (dtSec: number) => {
       resize();
       const w = canvas.width;
       const h = canvas.height;
-      if (advance) {
-        t += 0.42;
+      const target = simTargetRef.current;
+
+      if (dtSec > 0) {
+        // Avance suave basado en tiempo real y transición gradual de intensidad entre horas
+        simPhaseRef.current += dtSec * 4.5;
+        simIntensityRef.current +=
+          (target.intensityBoost - simIntensityRef.current) * 0.06;
       }
 
-      const ox = t * vx;
-      const oy = t * vy;
+      const speed = Math.max(0.03, (target.gustKmh / 28) * 0.045);
+      const ox = simPhaseRef.current * Math.cos(rad) * speed;
+      const oy = simPhaseRef.current * Math.sin(rad) * speed;
+      const intensityBoost = simIntensityRef.current;
 
       for (let py = 0; py < size; py++) {
         const ny = (py / size - 0.5) * 2;
@@ -450,36 +479,31 @@ export function TacticalMap({
       ctx.restore();
     };
 
-    const handleMapMove = () => drawFrame(false);
+    const handleMapMove = () => drawFrame(0);
+    redrawSimRef.current = () => drawFrame(0);
     map.on('move zoom resize', handleMapMove);
 
-    // Primer render estático correspondiente a forecastOffsetHours
-    drawFrame(false);
+    // Primer render estático sin saltar la fase si ya estaba en reproducción
+    drawFrame(0);
 
     if (isPlaying) {
-      const tick = () => {
-        drawFrame(true);
+      const tick = (now: number) => {
+        const dt = Math.min(0.05, Math.max(0, (now - lastNow) / 1000));
+        lastNow = now;
+        drawFrame(dt);
         rafId = window.requestAnimationFrame(tick);
       };
       rafId = window.requestAnimationFrame(tick);
     }
 
     return () => {
+      redrawSimRef.current = null;
       map.off('move zoom resize', handleMapMove);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [
-    lat,
-    lon,
-    isPlaying,
-    forecastOffsetHours,
-    activeLayers.simulation,
-    forecastNext6h,
-    windDirection,
-    windSpeedKmh,
-  ]);
+  }, [lat, lon, isPlaying, activeLayers.simulation, windDirection]);
 
-  // Reproducción continua del simulador: loop +1h -> +2h -> +3h -> +4h -> +5h -> +6h -> +1h...
+  // Reproducción tranquila del simulador: 2.2s por paso (+1h -> +2h -> +3h -> +4h -> +5h -> +6h -> +1h...)
   useEffect(() => {
     if (!isPlaying) return;
     const timer = window.setInterval(() => {
@@ -488,7 +512,7 @@ export function TacticalMap({
           ? 1
           : forecastOffsetHours + 1
       );
-    }, 950);
+    }, 2200);
     return () => window.clearInterval(timer);
   }, [isPlaying, forecastOffsetHours, onForecastOffsetChange]);
 

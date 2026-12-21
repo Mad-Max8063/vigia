@@ -331,10 +331,10 @@ export function Globe3DView({
           zoom: 8.6,
           pitch: 56,
           bearing: -18,
-          duration: 2100,
+          duration: 2800,
           essential: true,
         });
-      }, 400);
+      }, 750);
     });
 
     const stopOrbitOnInteract = () => setIsOrbiting(false);
@@ -396,7 +396,7 @@ export function Globe3DView({
       zoom,
       pitch,
       bearing,
-      duration: 1400,
+      duration: 1800,
       essential: true,
     });
   };
