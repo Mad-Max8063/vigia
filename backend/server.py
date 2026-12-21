@@ -566,82 +566,7 @@ async def get_dashboard(
 
     art_now = datetime.now(timezone(timedelta(hours=-3)))
 
-    fallback_alert_level = (
-        "yellow"
-        if gust_val > 50 or max(rains) > 10 or live_storm_active
-        else "green"
-    )
-    fallback_alert_summary = (
-        "Actividad convectiva o ráfagas detectadas en estaciones/nowcast 15 min."
-        if fallback_alert_level == "yellow"
-        else "Sin alertas oficiales activas para la zona seleccionada."
-    )
-    async with httpx.AsyncClient() as ext_client:
-        ai_context = {
-            "zone": zone_info["name"],
-            "observed_at": art_now.strftime("%Y-%m-%d %H:%M ART"),
-            "metar": (
-                {
-                    "station": metar.get("station_name"),
-                    "wx": metar.get("wx_label"),
-                    "temp_c": metar.get("temp_c"),
-                    "pressure_hpa": metar.get("pressure_hpa"),
-                    "wind_kmh": metar.get("wind_kmh"),
-                    "gusts_kmh": metar.get("gusts_kmh"),
-                    "visibility_km": metar.get("visibility_km"),
-                }
-                if metar
-                else None
-            ),
-            "nowcast_15m": {
-                "current": cur_wmo_label,
-                "peak_2h": wmo_code_label(nc_max_code),
-                "rain_2h_mm": nc_rain_2h,
-                "first_rain_time": nc_first_rain_time,
-                "has_storm": nc_has_storm,
-            },
-            "models": models_out,
-            "consensus_pct": confidence,
-            "pressure_delta_3h_hpa": pressure_delta,
-            "rain_accum_72h_mm": round(precip_72h, 1),
-            "gusts_kmh": gust_val,
-            "wind_dir": gust_dir,
-            "next_6h": [
-                {
-                    "label": p["label"],
-                    "wx": p.get("weather_label"),
-                    "rain_mm": p["rain_mm"],
-                    "cloud_pct": p["cloud_cover_pct"],
-                    "gusts_kmh": p["gusts_kmh"],
-                }
-                for p in forecast_next_6h
-            ],
-        }
-        smn_cap_alert, osint_layers, ai_analysis = await asyncio.gather(
-            get_alert_for_coord(
-                ext_client,
-                lat,
-                lon,
-                fallback_level=fallback_alert_level,
-                fallback_summary=fallback_alert_summary,
-            ),
-            get_osint_layers(
-                ext_client,
-                lat,
-                lon,
-                max_rain=max(max(rains), 3.0 if live_precip_active else 0.0),
-                vis_km=vis_km,
-                force_refresh=refresh,
-            ),
-            generate_tactical_analysis(
-                ext_client,
-                zone_id,
-                ai_context,
-                force_refresh=refresh,
-            ),
-        )
-
-    # Predicción por análogos históricos ERA5 en pgvector (fallback a heurística si falla o no hay datos)
+    # Predicción por análogos históricos ERA5 en pgvector (antes de Gemini para cruzarla en el análisis)
     suspension_predictions: List[Dict[str, Any]] = []
     live_vec = build_live_vector(
         zone_id=zone_id,
@@ -696,6 +621,95 @@ async def get_dashboard(
                 "evidence": f"Lluvia acumulada 72h: {round(precip_72h, 1)} mm",
             },
         ]
+
+    fallback_alert_level = (
+        "yellow"
+        if gust_val > 50 or max(rains) > 10 or live_storm_active
+        else "green"
+    )
+    fallback_alert_summary = (
+        "Actividad convectiva o ráfagas detectadas en estaciones/nowcast 15 min."
+        if fallback_alert_level == "yellow"
+        else "Sin alertas oficiales activas para la zona seleccionada."
+    )
+    async with httpx.AsyncClient() as ext_client:
+        ai_context = {
+            "zone": zone_info["name"],
+            "observed_at": art_now.strftime("%Y-%m-%d %H:%M ART"),
+            "metar": (
+                {
+                    "station": metar.get("station_name"),
+                    "wx": metar.get("wx_label"),
+                    "temp_c": metar.get("temp_c"),
+                    "pressure_hpa": metar.get("pressure_hpa"),
+                    "wind_kmh": metar.get("wind_kmh"),
+                    "gusts_kmh": metar.get("gusts_kmh"),
+                    "visibility_km": metar.get("visibility_km"),
+                }
+                if metar
+                else None
+            ),
+            "nowcast_15m": {
+                "current": cur_wmo_label,
+                "peak_2h": wmo_code_label(nc_max_code),
+                "rain_2h_mm": nc_rain_2h,
+                "first_rain_time": nc_first_rain_time,
+                "has_storm": nc_has_storm,
+            },
+            "models": models_out,
+            "consensus_pct": confidence,
+            "pressure_delta_3h_hpa": pressure_delta,
+            "rain_accum_72h_mm": round(precip_72h, 1),
+            "gusts_kmh": gust_val,
+            "wind_dir": gust_dir,
+            "air_quality": {
+                "pm25_ugm3": pm25,
+                "visibility_km": vis_km,
+                "status": air_status,
+            },
+            "era5_analogs": [
+                {
+                    "activity": p["activity"],
+                    "prob_pct": p["probability_pct"],
+                    "severity": p["severity"],
+                    "evidence": p["evidence"],
+                }
+                for p in suspension_predictions
+            ],
+            "next_6h": [
+                {
+                    "label": p["label"],
+                    "wx": p.get("weather_label"),
+                    "rain_mm": p["rain_mm"],
+                    "cloud_pct": p["cloud_cover_pct"],
+                    "gusts_kmh": p["gusts_kmh"],
+                }
+                for p in forecast_next_6h
+            ],
+        }
+        smn_cap_alert, osint_layers, ai_analysis = await asyncio.gather(
+            get_alert_for_coord(
+                ext_client,
+                lat,
+                lon,
+                fallback_level=fallback_alert_level,
+                fallback_summary=fallback_alert_summary,
+            ),
+            get_osint_layers(
+                ext_client,
+                lat,
+                lon,
+                max_rain=max(max(rains), 3.0 if live_precip_active else 0.0),
+                vis_km=vis_km,
+                force_refresh=refresh,
+            ),
+            generate_tactical_analysis(
+                ext_client,
+                zone_id,
+                ai_context,
+                force_refresh=refresh,
+            ),
+        )
 
     payload: Dict[str, Any] = {
         "zone": {

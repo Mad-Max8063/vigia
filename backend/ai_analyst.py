@@ -23,8 +23,11 @@ SYSTEM_INSTRUCTION = (
     "para el panel VigIA. Usá español de Argentina claro, sobrio y profesional, sin "
     "lunfardo ni exageraciones. Basate exclusivamente en los datos JSON recibidos: "
     "si el METAR o el nowcast 15m reportan lluvia/tormenta activa o inminente, priorizalo "
-    "sobre modelos horarios en 0 mm. Nunca inventes alertas oficiales del SMN; si hay "
-    "riesgo de lluvia o tormenta, recordá confirmar alertas vigentes en smn.gob.ar/alertas."
+    "sobre modelos horarios en 0 mm. Cruzá también era5_analogs y air_quality (PM2.5/visibilidad): "
+    "si era5_analogs da riesgo bajo pero el nowcast ya detecta tormenta, aclará que el historial "
+    "puede subestimar un núcleo convectivo reciente; si PM2.5 > 35 o visibilidad baja, mencionalo. "
+    "Nunca inventes alertas oficiales del SMN; si hay riesgo de lluvia o tormenta, recordá "
+    "confirmar alertas vigentes en smn.gob.ar/alertas."
 )
 
 RESPONSE_SCHEMA: Dict[str, Any] = {
