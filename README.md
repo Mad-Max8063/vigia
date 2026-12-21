@@ -1,53 +1,119 @@
 # VigIA · Inteligencia Meteorológica
 
-Plataforma abierta de monitoreo meteorológico hiperlocal y predicción de impacto/suspensiones para Argentina (AMBA).
+Plataforma **abierta, gratuita y transparente** de monitoreo meteorológico hiperlocal, radar/satélite en vivo y predicción de impacto/suspensiones para Argentina (**AMBA**).
 
-- **Demo web:** https://vigia-dashboard-two.vercel.app
+- **App en vivo:** https://vigia-dashboard-two.vercel.app
+- **Health check:** https://vigia-dashboard-two.vercel.app/health
+- **Repositorio público:** https://github.com/Mad-Max8063/vigia
 - **Autor:** Max Devs Solutions (`https://maxdevssolutions.com/`)
 
-## Stack y fuentes de datos
+> **Aviso de seguridad y transparencia:** VigIA complementa con modelos numéricos, satélite, radar y memoria histórica, pero **no reemplaza** al Servicio Meteorológico Nacional (https://www.smn.gob.ar/alertas) ni a Defensa Civil (**103** / **911**). Cuando el feed CAP del SMN no responde, VigIA **nunca muestra un falso "SIN ALERTAS"**: informa `SMN NO VERIFICADO` con acceso directo al sitio oficial.
 
-- **Frontend (`vigia-dashboard/`):** React 19, TypeScript, Vite 8, Tailwind CSS v4, Leaflet + OpenStreetMap (filtro táctico oscuro) y radar en vivo de **RainViewer** con línea de tiempo de las últimas 2 horas.
-- **Backend (`backend/`):** FastAPI + `httpx` + `psycopg` + `pgvector`.
-  - **Modelos numéricos en vivo:** Open-Meteo (`ECMWF`, `GFS`, `ICON`) + calidad del aire (`PM2.5`).
-  - **Motor de análogos históricos (`backend/analog_engine.py`):** búsqueda KNN (`k=20`, HNSW + ponderación RBF) sobre snapshots históricos de **ERA5** almacenados en PostgreSQL con `pgvector`.
-  - **Alertas oficiales (`backend/smn_cap.py`):** parser CAP 1.2 / RSS con validación de polígonos por ray-casting, caché de 5 min y fallback limpio.
-  - **Capas OSINT (`backend/osint_feeds.py`):** rayos y cámaras públicas configurables vía entorno.
+---
 
-## Cómo levantarlo en local
+## Qué hace VigIA
 
-### 1. Base de datos (PostgreSQL + `pgvector`)
-```powershell
-docker run -d --name vigia-pg -e POSTGRES_PASSWORD=vigia -e POSTGRES_DB=vigia -p 5432:5432 pgvector/pgvector:pg16
-Get-Content backend/schema.sql -Raw | docker exec -i vigia-pg psql -U postgres -d vigia -v ON_ERROR_STOP=1
+1. **Consenso multimodelo en vivo:** consulta simultáneamente **ECMWF**, **GFS** e **ICON** vía Open-Meteo (+ calidad del aire **PM2.5** y pronóstico horario real de las próximas **6 horas**, cruzando medianoche sin recortes). Calcula un índice de confianza según la dispersión entre modelos.
+2. **Predicción de impacto con memoria histórica (`pgvector` + ERA5):** transforma las variables actuales en un vector ponderado de **16 dimensiones** (`backend/analog_engine.py`) y busca los `k=20` estados históricos más similares (índice **HNSW** + ponderación **RBF**) sobre **96.830+ snapshots horarios de ERA5 (2021–2026)** almacenados en **Neon PostgreSQL**.
+3. **Memoria viva automática (Vercel Cron):** todos los días a las **09:00 hs ART** (`0 12 * * *`), `/api/v1/cron/snapshot` guarda el estado real de las 4 zonas (`AMBA_OESTE`, `AEP`, `EZE`, `CABA_NORTE`) en Neon y auto-etiqueta eventos severos en `event_outcomes`.
+4. **Mapa táctico real + Radar + Satélite:**
+   - Mapa base oscuro **OpenStreetMap** (sin API keys ni marcas de agua).
+   - **Radar en vivo (RainViewer):** frames reales de las últimas 2 horas.
+   - **Nubes satelitales infrarrojas (NASA GIBS `GOES-East Band 13`):** cobertura nubosa real sobre Sudamérica y Argentina.
+   - **Capa `Simulación` (exclusiva):** visualización sintética estilo **SINARAME ZH MAX [dBZ]** georreferenciada (acompaña pan y zoom), guiada por viento real, `cloud_cover` y `rain_mm`. Solo anima al apretar **Play** e incluye el aviso explícito *"Estimación visual · no oficial SMN"*.
+   - **Botón `Vista 3D`:** enlace con hash routing (`#v=2&lat=...&lon=...`) hacia God's Eye View centrado en la zona seleccionada.
+5. **Alertas SMN CAP y capas OSINT:** parser CAP 1.2 / RSS con ray-casting de polígonos (`backend/smn_cap.py`) y hooks configurables para rayos y cámaras públicas (`backend/osint_feeds.py`).
+
+---
+
+## Arquitectura (100% Vercel + Neon · `$0/mes`)
+
+```text
+Navegador (React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Leaflet)
+   │
+   ├── GET /api/v1/dashboard?zone=...   ──► Vercel Python Function (FastAPI: api/index.py -> backend/server.py)
+   ├── GET /health                             ├── Open-Meteo (ECMWF, GFS, ICON + PM2.5 + 6h)
+   ├── GET /api/v1/cron/snapshot (diario)      ├── Neon Postgres + pgvector (96.830+ ERA5/LIVE snapshots)
+   └── POST /api/v1/report-outcome (admin)     ├── SMN CAP/RSS + fallback honesto
+                                               └── Hooks OSINT (cámaras / rayos)
+   │
+   ├── Tiles mapa oscuro: OpenStreetMap
+   ├── Radar precipitación: RainViewer API
+   └── Nubes infrarrojas: NASA GIBS (GOES-East Band 13)
 ```
 
-### 2. Backend FastAPI
+*(Si el backend no está disponible, el frontend usa `vigia-dashboard/src/data/liveFallback.ts` para seguir mostrando datos reales en vivo directo desde Open-Meteo.)*
+
+---
+
+## Estructura del repositorio
+
+```text
+VigIA/
+├── api/
+│   └── index.py                  # Entrypoint FastAPI para Vercel Functions
+├── backend/
+│   ├── server.py                 # API FastAPI, caché TTL 2m, /health, /cron/snapshot, /report-outcome
+│   ├── analog_engine.py          # Vectorización 16D + KNN HNSW/RBF sobre Neon pgvector
+│   ├── smn_cap.py                # Parser CAP 1.2 / RSS con ray-casting y fallback honesto
+│   ├── osint_feeds.py            # Hooks de rayos y cámaras públicas con caché 2m
+│   ├── backfill_era5.py          # Script histórico para poblar ERA5 (2021–2026)
+│   ├── schema.sql                # Extensión vector, tablas weather_snapshots / event_outcomes, índice HNSW
+│   └── vector_scaler.json        # Medias, desvíos y pesos por zona para Z-score
+├── vigia-dashboard/
+│   ├── public/favicon.svg        # Favicon VigIA
+│   └── src/
+│       ├── App.tsx               # Header, sidebar IA/consenso, panel pronóstico 6h y variables críticas
+│       ├── components/TacticalMap.tsx  # Leaflet + RainViewer + NASA GIBS + Simulación + Vista 3D
+│       ├── data/liveFallback.ts  # Fallback directo a Open-Meteo
+│       ├── data/weatherSnapshot.ts     # Snapshot de respaldo local
+│       └── types/weather.ts      # Tipos TypeScript
+├── vercel.json                   # Build Vite + rewrites FastAPI + Cron diario
+├── requirements.txt              # Dependencias ligeras de runtime (Vercel Python)
+├── requirements-backfill.txt     # numpy / pandas para backfill ERA5
+├── neon.ts                       # Configuración declarativa del proyecto Neon
+├── .env.example                  # Plantilla de variables de entorno
+├── Dockerfile / render.yaml      # Alternativa opcional de deploy Docker/Render
+```
+
+---
+
+## Endpoints de la API
+
+| Método | Ruta | Descripción |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Estado de conexión a Neon, total de snapshots y zonas en caché. |
+| `GET` | `/api/v1/dashboard?zone=AMBA%20Oeste` | Payload completo (caché TTL 2 min; admite `?refresh=true`). |
+| `GET` | `/api/v1/cron/snapshot` | Guarda snapshot real de las 4 zonas en Neon (protegido si existe `CRON_SECRET`). |
+| `POST` | `/api/v1/report-outcome` | Registra un impacto real en `event_outcomes` (exige header `X-Admin-Key` validado contra `REPORT_ADMIN_KEY`). |
+
+---
+
+## Variables de entorno
+
+- `DATABASE_URL` — Connection string de PostgreSQL con `pgvector` (ej. Neon Free).
+- `SMN_CAP_FEED_URL` — URL del feed CAP/RSS oficial de alertas SMN (opcional).
+- `OSINT_CAMERAS_URL` / `OSINT_LIGHTNING_URL` — Endpoints externos opcionales.
+- `REPORT_ADMIN_KEY` — Habilita y protege `POST /api/v1/report-outcome`.
+- `CRON_SECRET` — Protege `GET /api/v1/cron/snapshot` (Vercel Cron lo envía como `Bearer`).
+- `CORS_ORIGINS` — Lista separada por comas de orígenes CORS permitidos.
+- `VITE_API_BASE_URL` / `VITE_GODS_EYE_URL` — Overrides opcionales en el frontend.
+
+---
+
+## Correr en local
+
 ```powershell
+# 1. Backend
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
-Copy-Item -Path .env.example -Destination .env # o definir DATABASE_URL
-.\.venv\Scripts\python.exe backend/backfill_era5.py   # carga inicial ERA5 (~96k snapshots)
+Copy-Item .env.example .env   # completar DATABASE_URL
 .\.venv\Scripts\python.exe -m uvicorn backend.server:app --host 127.0.0.1 --port 8000
-```
 
-Endpoints útiles:
-- `GET /health` — estado de conexión a DB, cantidad de snapshots ERA5 y zonas cacheadas.
-- `GET /api/v1/dashboard?zone=AMBA%20Oeste` — payload completo (caché TTL 2 min; soporta `?refresh=true`).
-
-### 3. Frontend
-```bash
+# 2. Frontend
 cd vigia-dashboard
 npm install
 npm run dev
 ```
 
-## Variables de entorno opcionales
-
-- **Backend (`.env` en raíz):**
-  - `DATABASE_URL` — connection string de PostgreSQL con `pgvector`.
-  - `SMN_CAP_FEED_URL` — feed CAP/RSS oficial de alertas meteorológicas.
-  - `OSINT_CAMERAS_URL` / `OSINT_LIGHTNING_URL` — endpoints externos opcionales.
-- **Frontend (`vigia-dashboard`):**
-  - `VITE_API_BASE_URL` — URL pública del backend FastAPI (`/api/v1/dashboard`).
-  - `VITE_GODS_EYE_URL` — URL base para la vista 3D (por defecto `https://godseyeview.ai`).
+*(Para cargar ERA5 desde cero en una base nueva: instalar `requirements-backfill.txt`, aplicar `backend/schema.sql` y ejecutar `backend/backfill_era5.py`.)*
