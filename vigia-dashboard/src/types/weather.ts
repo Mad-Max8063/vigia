@@ -113,6 +113,36 @@ export interface HourlyForecastPoint {
   rain_mm: number;
   gusts_kmh: number;
   pressure_hpa: number;
+  weather_code?: number | null;
+  weather_label?: string;
+}
+
+export interface MetarObservation {
+  station_id: string;
+  station_name: string;
+  report_time: string;
+  temp_c: number | null;
+  pressure_hpa: number | null;
+  wind_kmh: number | null;
+  gusts_kmh: number | null;
+  visibility_km: number | null;
+  wx_code: string | null;
+  wx_label: string;
+  is_raining: boolean;
+  has_thunderstorm: boolean;
+  flight_category: string | null;
+  raw_metar: string;
+}
+
+export interface LiveObservation {
+  metar: MetarObservation | null;
+  current_wmo_code: number | null;
+  current_wmo_label: string;
+  nowcast_rain_2h_mm: number;
+  nowcast_has_storm: boolean;
+  nowcast_has_rain: boolean;
+  nowcast_peak_label: string;
+  nowcast_first_rain_time: string | null;
 }
 
 export interface WeatherDashboardData {
@@ -123,4 +153,5 @@ export interface WeatherDashboardData {
   multi_model_consensus: MultiModelConsensus;
   critical_variables: CriticalVariables;
   forecast_next_6h?: HourlyForecastPoint[];
+  live_observation?: LiveObservation;
 }

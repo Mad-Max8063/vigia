@@ -6,12 +6,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-CACHE_TTL = 120  # 2 minutos
-_OSINT_CACHE: Dict[str, Any] = {
-    "timestamp": 0.0,
-    "lightning_30km": 0,
-    "cameras": [],
-}
+CACHE_TTL = 120  # 2 minutos por zona
+_OSINT_CACHE: Dict[str, Dict[str, Any]] = {}
 
 # Opcional: URL de un endpoint público de cámaras / rayos sacado de DATA_SOURCES.md
 OSINT_CAMERAS_URL = os.getenv("OSINT_CAMERAS_URL", "")
@@ -53,12 +49,20 @@ async def get_osint_layers(
     lon: float,
     max_rain: float,
     vis_km: float,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
+    cache_key = f"{lat:.3f},{lon:.3f}"
     now = time.time()
-    if now - _OSINT_CACHE["timestamp"] < CACHE_TTL and _OSINT_CACHE["cameras"]:
+    cached = _OSINT_CACHE.get(cache_key)
+    if (
+        not force_refresh
+        and cached
+        and (now - cached["timestamp"]) < CACHE_TTL
+        and cached["cameras"]
+    ):
         return {
-            "lightning_30km": _OSINT_CACHE["lightning_30km"],
-            "cameras": _OSINT_CACHE["cameras"],
+            "lightning_30km": cached["lightning_30km"],
+            "cameras": cached["cameras"],
         }
 
     strikes = 0
@@ -93,8 +97,10 @@ async def get_osint_layers(
         except httpx.HTTPError:
             pass
 
-    _OSINT_CACHE["timestamp"] = now
-    _OSINT_CACHE["lightning_30km"] = strikes
-    _OSINT_CACHE["cameras"] = cameras
+    _OSINT_CACHE[cache_key] = {
+        "timestamp": now,
+        "lightning_30km": strikes,
+        "cameras": cameras,
+    }
 
     return {"lightning_30km": strikes, "cameras": cameras}

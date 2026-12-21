@@ -61,6 +61,7 @@ interface TacticalMapProps {
   forecastOffsetHours: number;
   onForecastOffsetChange: (hours: number) => void;
   forecastNext6h?: HourlyForecastPoint[];
+  refreshNonce?: number;
 }
 
 const LAYER_META: {
@@ -152,6 +153,7 @@ export function TacticalMap({
   forecastOffsetHours,
   onForecastOffsetChange,
   forecastNext6h = [],
+  refreshNonce = 0,
 }: TacticalMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -178,6 +180,9 @@ export function TacticalMap({
   );
   const [frameIndex, setFrameIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [cloudRefreshEpoch, setCloudRefreshEpoch] = useState<number>(() =>
+    Math.floor(Date.now() / (10 * 60 * 1000))
+  );
 
   const [lat, lon] = center;
   const godsEyeUrl = buildGodsEyeUrl(lat, lon, activeLayers);
@@ -223,14 +228,17 @@ export function TacticalMap({
     map.flyTo([lat, lon], 10, { duration: 0.7 });
   }, [lat, lon]);
 
-  // Cargar frames reales de RainViewer (últimas 2 horas)
+  // Cargar frames reales de RainViewer (últimas 2 horas) con refresco automático, al volver a la pestaña y manual
   useEffect(() => {
     const controller = new AbortController();
 
     async function fetchRadarFrames() {
       setRadarStatus('loading');
       try {
-        const resp = await fetch(RAINVIEWER_API, { signal: controller.signal });
+        const resp = await fetch(`${RAINVIEWER_API}?_t=${Date.now()}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = (await resp.json()) as RainViewerResponse;
         const past = data.radar?.past ?? [];
@@ -249,11 +257,35 @@ export function TacticalMap({
     }
 
     fetchRadarFrames();
-    const refreshTimer = window.setInterval(fetchRadarFrames, 5 * 60 * 1000);
+    const refreshTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchRadarFrames();
+      }
+    }, 3 * 60 * 1000);
+
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchRadarFrames();
+        setCloudRefreshEpoch(Math.floor(Date.now() / (10 * 60 * 1000)));
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisible);
+
     return () => {
       controller.abort();
       window.clearInterval(refreshTimer);
+      document.removeEventListener('visibilitychange', handleVisible);
     };
+  }, [refreshNonce]);
+
+  // Refresco periódico de nubes GOES-East cada 10 min
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setCloudRefreshEpoch(Math.floor(Date.now() / (10 * 60 * 1000)));
+      }
+    }, 10 * 60 * 1000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // Sincronizar capa Simulación con el switch LIVE / +1h..+6h
@@ -486,8 +518,7 @@ export function TacticalMap({
 
     if (!activeLayers.clouds || activeLayers.simulation) return;
 
-    const cloudTileUrl =
-      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png';
+    const cloudTileUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png?_t=${cloudRefreshEpoch}-${refreshNonce}`;
     cloudsLayerRef.current = L.tileLayer(cloudTileUrl, {
       opacity: 0.52,
       zIndex: 350,
@@ -496,7 +527,7 @@ export function TacticalMap({
       className: 'vigia-clouds-layer',
       attribution: 'NASA GIBS GOES-East IR',
     }).addTo(map);
-  }, [activeLayers.clouds, activeLayers.simulation]);
+  }, [activeLayers.clouds, activeLayers.simulation, cloudRefreshEpoch, refreshNonce]);
 
   // Actualizar tile layer de RainViewer según toggle y frame actual
   useEffect(() => {

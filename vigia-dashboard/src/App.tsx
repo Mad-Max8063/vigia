@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { TacticalMap } from './components/TacticalMap';
 import { fetchLiveOpenMeteo } from './data/liveFallback';
 import { WEATHER_SNAPSHOT, ZONE_COORDINATES } from './data/weatherSnapshot';
@@ -65,6 +65,21 @@ function formatObservedTime(iso: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function getElapsedMinutes(iso: string, nowMs: number): number | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return Math.max(0, Math.floor((nowMs - date.getTime()) / 60000));
+}
+
+function formatRelativeAge(elapsedMin: number | null): string {
+  if (elapsedMin === null) return 'en vivo';
+  if (elapsedMin < 1) return 'recién';
+  if (elapsedMin < 60) return `hace ${elapsedMin} min`;
+  const hours = Math.floor(elapsedMin / 60);
+  const mins = elapsedMin % 60;
+  return mins > 0 ? `hace ${hours}h ${mins}m` : `hace ${hours}h`;
 }
 
 function PressureSparkline({
@@ -137,6 +152,9 @@ function ConfidenceRing({ pct }: { pct: number }) {
   );
 }
 
+const AUTO_REFRESH_MS = 2 * 60 * 1000; // 2 minutos
+const FOCUS_REFRESH_THRESHOLD_MS = 60 * 1000; // refresca al volver a la pestaña si pasó > 1 min
+
 export function App() {
   const [selectedZone, setSelectedZone] = useState<ZoneName>(
     WEATHER_SNAPSHOT.zone.name
@@ -144,23 +162,49 @@ export function App() {
   const [dashboard, setDashboard] =
     useState<WeatherDashboardData>(WEATHER_SNAPSHOT);
   const [status, setStatus] = useState<FetchStatus>('loading');
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [forecastOffsetHours, setForecastOffsetHours] = useState<number>(0);
+  const [refreshNonce, setRefreshNonce] = useState<number>(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const lastFetchedMsRef = useRef<number>(0);
+  const activeControllerRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
+  const loadDashboard = useCallback(
+    async (options?: { forceRefresh?: boolean; silent?: boolean }) => {
+      const forceRefresh = options?.forceRefresh ?? false;
+      const silent = options?.silent ?? false;
 
-    async function loadDashboard() {
-      setStatus('loading');
+      activeControllerRef.current?.abort();
+      const controller = new AbortController();
+      activeControllerRef.current = controller;
+
+      if (!silent) {
+        setStatus((prev) => (prev === 'fallback' ? 'loading' : prev));
+      }
+      setIsRefreshing(true);
+
       if (API_BASE_URL) {
         try {
-          const url = `${API_BASE_URL}?zone=${encodeURIComponent(selectedZone)}`;
-          const response = await fetch(url, { signal: controller.signal });
+          const qs = new URLSearchParams({ zone: selectedZone });
+          if (forceRefresh) {
+            qs.set('refresh', 'true');
+            qs.set('_ts', String(Date.now()));
+          }
+          const url = `${API_BASE_URL}?${qs.toString()}`;
+          const response = await fetch(url, {
+            signal: controller.signal,
+            cache: 'no-store',
+          });
           if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
           }
           const payload = (await response.json()) as WeatherDashboardData;
+          if (controller.signal.aborted) return;
           setDashboard(payload);
           setStatus('live');
+          lastFetchedMsRef.current = Date.now();
+          setNowMs(Date.now());
+          setIsRefreshing(false);
           return;
         } catch (error) {
           if (controller.signal.aborted) return;
@@ -176,8 +220,11 @@ export function App() {
           selectedZone,
           controller.signal
         );
+        if (controller.signal.aborted) return;
         setDashboard(livePayload);
         setStatus('live-direct');
+        lastFetchedMsRef.current = Date.now();
+        setNowMs(Date.now());
       } catch (error) {
         if (controller.signal.aborted) return;
         console.warn(
@@ -194,12 +241,56 @@ export function App() {
           },
         });
         setStatus('fallback');
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsRefreshing(false);
+        }
       }
-    }
+    },
+    [selectedZone]
+  );
 
+  // Carga inicial + auto-refresh cada 2 minutos + refresco inmediato al volver a la pestaña
+  useEffect(() => {
+    setStatus('loading');
     loadDashboard();
-    return () => controller.abort();
-  }, [selectedZone]);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        loadDashboard({ silent: true });
+      }
+    }, AUTO_REFRESH_MS);
+
+    const handleResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      const elapsed = Date.now() - lastFetchedMsRef.current;
+      if (elapsed >= FOCUS_REFRESH_THRESHOLD_MS) {
+        loadDashboard({ silent: true });
+        setRefreshNonce((n) => n + 1);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+
+    return () => {
+      activeControllerRef.current?.abort();
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+    };
+  }, [loadDashboard]);
+
+  // Reloj vivo cada 15s para que "hace X min" nunca quede congelado
+  useEffect(() => {
+    const tickId = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(tickId);
+  }, []);
+
+  const handleManualRefresh = () => {
+    loadDashboard({ forceRefresh: true, silent: true });
+    setRefreshNonce((n) => n + 1);
+  };
 
   const {
     zone,
@@ -227,6 +318,13 @@ export function App() {
         ? 'En ascenso'
         : 'Estable';
 
+  const elapsedMin = getElapsedMinutes(zone.observed_at, nowMs);
+  const isStale = elapsedMin !== null && elapsedMin >= 10;
+  const relativeUpdatedLabel = formatRelativeAge(elapsedMin);
+
+  const liveObs = dashboard.live_observation;
+  const metar = liveObs?.metar ?? null;
+
   const forecast6h = dashboard.forecast_next_6h ?? [];
   const peakRain6h = forecast6h.length
     ? Math.max(...forecast6h.map((f) => f.rain_mm))
@@ -240,9 +338,42 @@ export function App() {
           forecast6h.length
       )
     : 0;
+  const hasForecastStorm6h = forecast6h.some(
+    (f) => typeof f.weather_code === 'number' && f.weather_code >= 95
+  );
+  const hasForecastRain6h = forecast6h.some(
+    (f) =>
+      (typeof f.weather_code === 'number' && f.weather_code >= 51) ||
+      f.rain_mm >= 0.2
+  );
 
-  // Diagnóstico táctico en vivo combinando presión, modelos, ráfagas, nubosidad y lluvia
+  // Diagnóstico táctico en vivo priorizando verdad de terreno (METAR) + nowcast 15 min + modelos 6h
   const aiSummaryParts: string[] = [];
+  if (metar?.has_thunderstorm) {
+    aiSummaryParts.push(
+      `Estación ${metar.station_name} reporta ${metar.wx_label.toLowerCase()} ahora.`
+    );
+  } else if (metar?.is_raining) {
+    aiSummaryParts.push(
+      `Estación ${metar.station_name} confirma ${metar.wx_label.toLowerCase()} en superficie.`
+    );
+  } else if (liveObs?.nowcast_has_storm) {
+    aiSummaryParts.push(
+      `Nowcast 15 min detecta ${liveObs.nowcast_peak_label.toLowerCase()} en las próximas 2h${
+        liveObs.nowcast_first_rain_time
+          ? ` (desde ~${liveObs.nowcast_first_rain_time} hs)`
+          : ''
+      }.`
+    );
+  } else if (
+    liveObs?.current_wmo_code != null &&
+    liveObs.current_wmo_code >= 51
+  ) {
+    aiSummaryParts.push(
+      `Condición actual en nowcast: ${liveObs.current_wmo_label} activa.`
+    );
+  }
+
   if (vars.pressure_delta_3h.value <= -2) {
     aiSummaryParts.push(
       `Baja marcada de presión (${vars.pressure_delta_3h.value} hPa en 3h): inestabilidad en aumento.`
@@ -251,21 +382,26 @@ export function App() {
     aiSummaryParts.push(
       `Presión en recuperación (+${vars.pressure_delta_3h.value} hPa en 3h): atmósfera estabilizándose.`
     );
-  } else {
-    aiSummaryParts.push('Presión barométrica estable sin frente inmediato.');
+  } else if (!metar?.is_raining && !liveObs?.nowcast_has_storm) {
+    aiSummaryParts.push('Presión barométrica sin caída brusca reciente.');
   }
 
-  if (peakRain6h >= 8 || peakGust6h >= 55) {
+  if (
+    peakRain6h >= 8 ||
+    peakGust6h >= 55 ||
+    liveObs?.nowcast_has_storm ||
+    hasForecastStorm6h
+  ) {
     aiSummaryParts.push(
-      `Pico estimado en próximas 6h: lluvia ${peakRain6h} mm/h y ráfagas de ${peakGust6h} km/h (${vars.estimated_gusts.direction}).`
+      `Próximas 6h: pico estimado de ${peakRain6h} mm/h y ráfagas de ${peakGust6h} km/h (${vars.estimated_gusts.direction}).`
     );
-  } else if (peakRain6h > 0.5) {
+  } else if (peakRain6h >= 0.2 || liveObs?.nowcast_has_rain || hasForecastRain6h) {
     aiSummaryParts.push(
-      `Precipitaciones aisladas posibles en las próximas 6h (máx. ${peakRain6h} mm/h).`
+      `Precipitaciones posibles en las próximas 6h (pico horario ${peakRain6h} mm/h, nowcast 2h ${liveObs?.nowcast_rain_2h_mm ?? 0} mm).`
     );
   } else {
     aiSummaryParts.push(
-      `Sin lluvias significativas proyectadas en las próximas 6h (ráfagas máx. ${peakGust6h} km/h).`
+      `Sin precipitaciones detectadas por modelos en próximas 6h (ráfagas máx. ${peakGust6h} km/h).`
     );
   }
 
@@ -274,11 +410,17 @@ export function App() {
   }
 
   const aiRecommendation =
-    peakRain6h >= 10 || peakGust6h >= 60
-      ? 'Recomendación: prever demoras operativas y monitorear radar cada 10 min.'
-      : vars.rain_accum_72h.value >= 60
-        ? 'Recomendación: suelo con saturación media-alta, vigilar anegamientos ante chaparrones.'
-        : 'Recomendación: ventana operativa favorable para actividades al aire libre.';
+    metar?.has_thunderstorm ||
+    liveObs?.nowcast_has_storm ||
+    hasForecastStorm6h ||
+    peakRain6h >= 10 ||
+    peakGust6h >= 60
+      ? 'Recomendación: actividad convectiva/tormenta en curso o inminente; seguir radar en vivo y alertas del SMN.'
+      : metar?.is_raining || liveObs?.nowcast_has_rain || peakRain6h >= 0.5
+        ? 'Recomendación: precipitaciones activas o probables en el corto plazo; vigilar evolución en radar.'
+        : vars.rain_accum_72h.value >= 60
+          ? 'Recomendación: suelo con saturación media-alta, vigilar anegamientos ante chaparrones.'
+          : 'Recomendación: sin señal de tormenta inmediata en estaciones ni modelos.';
 
   return (
     <div className="min-h-screen px-4 py-4 sm:px-6 lg:px-7">
@@ -365,37 +507,62 @@ export function App() {
             <span className="opacity-70" aria-hidden="true">↗</span>
           </a>
 
-          {/* Derecha: Timestamp + estado de conexión */}
+          {/* Derecha: Timestamp vivo + botón Actualizar + estado de conexión */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs lg:justify-end">
-            <span className="font-mono-tabular whitespace-nowrap text-[#94A3B8]">
-              Act.: {zone.last_updated_relative} (
-              {formatObservedTime(zone.observed_at)})
+            <span
+              className={`font-mono-tabular whitespace-nowrap ${
+                isStale ? 'text-[#F59E0B]' : 'text-[#94A3B8]'
+              }`}
+              title={`Última lectura: ${zone.observed_at}`}
+            >
+              Act.: {relativeUpdatedLabel} ({formatObservedTime(zone.observed_at)})
             </span>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={isRefreshing}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#334155] bg-[#0B1120] px-2.5 py-0.5 text-[11px] font-semibold text-[#F8FAFC] transition hover:border-[#38BDF8]/60 hover:text-[#38BDF8] disabled:opacity-60"
+              title="Forzar actualización en vivo de modelos, METAR y radar"
+            >
+              <span
+                className={isRefreshing ? 'inline-block animate-spin' : ''}
+                aria-hidden="true"
+              >
+                ↻
+              </span>
+              {isRefreshing ? 'Actualizando' : 'Actualizar'}
+            </button>
             <span
               className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
-                status === 'live' || status === 'live-direct'
-                  ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
-                  : status === 'loading'
-                    ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8]'
-                    : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]'
+                isStale
+                  ? 'border-[#F59E0B]/50 bg-[#F59E0B]/12 text-[#F59E0B]'
+                  : status === 'live' || status === 'live-direct'
+                    ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
+                    : status === 'loading'
+                      ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8]'
+                      : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  status === 'live' || status === 'live-direct'
-                    ? 'bg-[#10B981]'
-                    : status === 'loading'
-                      ? 'bg-[#38BDF8]'
-                      : 'bg-[#F59E0B]'
+                  isStale
+                    ? 'bg-[#F59E0B]'
+                    : status === 'live' || status === 'live-direct'
+                      ? 'bg-[#10B981]'
+                      : status === 'loading'
+                        ? 'bg-[#38BDF8]'
+                        : 'bg-[#F59E0B]'
                 }`}
               />
-              {status === 'live'
-                ? 'En vivo'
-                : status === 'live-direct'
-                  ? 'En vivo · Open-Meteo'
-                  : status === 'loading'
-                    ? 'Sync…'
-                    : 'Fallback'}
+              {isStale
+                ? 'Desactualizado'
+                : status === 'live'
+                  ? 'En vivo'
+                  : status === 'live-direct'
+                    ? 'En vivo · Open-Meteo'
+                    : status === 'loading'
+                      ? 'Sync…'
+                      : 'Fallback'}
             </span>
           </div>
         </header>
@@ -411,6 +578,7 @@ export function App() {
             forecastOffsetHours={forecastOffsetHours}
             onForecastOffsetChange={setForecastOffsetHours}
             forecastNext6h={forecast6h}
+            refreshNonce={refreshNonce}
           />
 
           <aside className="flex flex-col gap-4">
@@ -553,10 +721,71 @@ export function App() {
             )}
           </div>
 
+          {(metar || liveObs) && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[#1E293B] bg-[#0B1120]/80 px-3 py-2 text-[11px]">
+              {metar && (
+                <span
+                  className="inline-flex flex-wrap items-center gap-1.5 text-[#CBD5E1]"
+                  title={metar.raw_metar}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      metar.has_thunderstorm
+                        ? 'bg-[#EF4444]'
+                        : metar.is_raining
+                          ? 'bg-[#F97316]'
+                          : 'bg-[#10B981]'
+                    }`}
+                  />
+                  <strong className="text-[#F8FAFC]">
+                    METAR {metar.station_name}:
+                  </strong>
+                  <span>{metar.wx_label}</span>
+                  {metar.temp_c !== null && (
+                    <span className="font-mono-tabular text-[#94A3B8]">
+                      · {metar.temp_c}°C
+                    </span>
+                  )}
+                  {metar.pressure_hpa !== null && (
+                    <span className="font-mono-tabular text-[#94A3B8]">
+                      · {metar.pressure_hpa} hPa
+                    </span>
+                  )}
+                  {metar.report_time && (
+                    <span className="font-mono-tabular text-[#64748B]">
+                      ({formatObservedTime(metar.report_time)} hs)
+                    </span>
+                  )}
+                </span>
+              )}
+              {liveObs && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium ${
+                    liveObs.nowcast_has_storm
+                      ? 'border-[#EF4444]/45 bg-[#EF4444]/10 text-[#FCA5A5]'
+                      : liveObs.nowcast_has_rain
+                        ? 'border-[#F59E0B]/45 bg-[#F59E0B]/10 text-[#FCD34D]'
+                        : 'border-[#1E293B] bg-[#111827] text-[#94A3B8]'
+                  }`}
+                >
+                  Nowcast 15m: {liveObs.nowcast_peak_label}
+                  {liveObs.nowcast_rain_2h_mm > 0
+                    ? ` (${liveObs.nowcast_rain_2h_mm} mm / 2h)`
+                    : ''}
+                </span>
+              )}
+            </div>
+          )}
+
           {forecast6h.length > 0 && (
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
               {forecast6h.map((pt, idx) => {
                 const isSelected = forecastOffsetHours === idx;
+                const isStormPt =
+                  typeof pt.weather_code === 'number' && pt.weather_code >= 95;
+                const isRainPt =
+                  (typeof pt.weather_code === 'number' && pt.weather_code >= 51) ||
+                  pt.rain_mm >= 0.2;
                 return (
                   <button
                     key={pt.time}
@@ -567,12 +796,29 @@ export function App() {
                     className={`rounded-xl border p-2.5 text-left transition ${
                       isSelected
                         ? 'border-[#38BDF8]/60 bg-[#38BDF8]/10'
-                        : 'border-[#1E293B] bg-[#0B1120]/70 hover:border-[#334155]'
+                        : isStormPt
+                          ? 'border-[#EF4444]/40 bg-[#0B1120]/70 hover:border-[#EF4444]/70'
+                          : 'border-[#1E293B] bg-[#0B1120]/70 hover:border-[#334155]'
                     }`}
                   >
-                    <p className="font-mono-tabular text-[11px] font-semibold text-[#F8FAFC]">
-                      {pt.label}
-                    </p>
+                    <div className="flex items-center justify-between gap-1">
+                      <p className="font-mono-tabular text-[11px] font-semibold text-[#F8FAFC]">
+                        {pt.label}
+                      </p>
+                      {pt.weather_label && (
+                        <span
+                          className={`truncate text-[10px] font-medium ${
+                            isStormPt
+                              ? 'text-[#FCA5A5]'
+                              : isRainPt
+                                ? 'text-[#38BDF8]'
+                                : 'text-[#64748B]'
+                          }`}
+                        >
+                          {pt.weather_label}
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-1.5 space-y-1 text-[10px]">
                       <div className="flex items-center justify-between text-[#94A3B8]">
                         <span>Nubes</span>

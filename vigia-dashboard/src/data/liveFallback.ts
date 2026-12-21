@@ -11,6 +11,7 @@ interface OpenMeteoForecast {
     wind_gusts_10m?: number;
     wind_direction_10m?: number;
     surface_pressure?: number;
+    weather_code?: number;
   };
   hourly?: {
     time?: string[];
@@ -18,7 +19,29 @@ interface OpenMeteoForecast {
     surface_pressure?: (number | null)[];
     cloud_cover?: (number | null)[];
     wind_gusts_10m?: (number | null)[];
+    weather_code?: (number | null)[];
   };
+  minutely_15?: {
+    time?: string[];
+    precipitation?: (number | null)[];
+    weather_code?: (number | null)[];
+  };
+}
+
+function wmoCodeLabel(code: number | null | undefined): string {
+  if (code == null) return 'Sin datos';
+  if (code === 0) return 'Despejado';
+  if (code === 1 || code === 2) return 'Parcial nublado';
+  if (code === 3) return 'Nublado';
+  if (code === 45 || code === 48) return 'Niebla';
+  if (code >= 51 && code <= 57) return 'Llovizna';
+  if (code === 61 || code === 63 || code === 66) return 'Lluvia';
+  if (code === 65 || code === 67) return 'Lluvia fuerte';
+  if (code === 80 || code === 81) return 'Chaparrones';
+  if (code === 82) return 'Chaparrones fuertes';
+  if (code === 95) return 'Tormenta eléctrica';
+  if (code === 96 || code === 99) return 'Tormenta c/ granizo';
+  return 'Variable';
 }
 
 interface OpenMeteoAirQuality {
@@ -54,8 +77,9 @@ async function fetchModel(
   const params = new URLSearchParams({
     latitude: String(lat),
     longitude: String(lon),
-    current: 'precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure',
-    hourly: 'precipitation,surface_pressure,cloud_cover,wind_gusts_10m',
+    current:
+      'precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure,weather_code',
+    hourly: 'precipitation,surface_pressure,cloud_cover,wind_gusts_10m,weather_code',
     past_days: '3',
     forecast_days: '2',
     models: model,
@@ -63,10 +87,35 @@ async function fetchModel(
   });
   const resp = await fetch(
     `https://api.open-meteo.com/v1/forecast?${params.toString()}`,
-    { signal }
+    { signal, cache: 'no-store' }
   );
   if (!resp.ok) throw new Error(`Open-Meteo HTTP ${resp.status}`);
   return (await resp.json()) as OpenMeteoForecast;
+}
+
+async function fetchNowcast(
+  lat: number,
+  lon: number,
+  signal?: AbortSignal
+): Promise<OpenMeteoForecast> {
+  const params = new URLSearchParams({
+    latitude: String(lat),
+    longitude: String(lon),
+    current: 'precipitation,weather_code,wind_gusts_10m',
+    minutely_15: 'precipitation,weather_code',
+    forecast_minutely_15: '8',
+    timezone: 'America/Argentina/Buenos_Aires',
+  });
+  try {
+    const resp = await fetch(
+      `https://api.open-meteo.com/v1/forecast?${params.toString()}`,
+      { signal, cache: 'no-store' }
+    );
+    if (!resp.ok) return {};
+    return (await resp.json()) as OpenMeteoForecast;
+  } catch {
+    return {};
+  }
 }
 
 async function fetchAirQuality(
@@ -82,7 +131,7 @@ async function fetchAirQuality(
   });
   const resp = await fetch(
     `https://air-quality-api.open-meteo.com/v1/air-quality?${params.toString()}`,
-    { signal }
+    { signal, cache: 'no-store' }
   );
   if (!resp.ok) throw new Error(`AirQuality HTTP ${resp.status}`);
   return (await resp.json()) as OpenMeteoAirQuality;
@@ -95,11 +144,12 @@ export async function fetchLiveOpenMeteo(
   const [lat, lon] =
     ZONE_COORDINATES[zoneName] ?? WEATHER_SNAPSHOT.zone.center;
 
-  const [ecmwf, gfs, icon, air] = await Promise.all([
+  const [ecmwf, gfs, icon, air, nowcast] = await Promise.all([
     fetchModel(lat, lon, 'ecmwf_ifs025', signal),
     fetchModel(lat, lon, 'gfs_seamless', signal),
     fetchModel(lat, lon, 'icon_seamless', signal),
     fetchAirQuality(lat, lon, signal),
+    fetchNowcast(lat, lon, signal),
   ]);
 
   const rawModels: [string, OpenMeteoForecast][] = [
@@ -141,8 +191,11 @@ export async function fetchLiveOpenMeteo(
   const rainArr = ecmwf.hourly?.precipitation ?? [];
   const gustArr = ecmwf.hourly?.wind_gusts_10m ?? [];
   const pressArr = ecmwf.hourly?.surface_pressure ?? [];
-  const nowMs = Date.now();
-  let startIdx = times.findIndex((t) => new Date(t).getTime() >= nowMs);
+  const codeArr = ecmwf.hourly?.weather_code ?? [];
+  const hourFloorDate = new Date();
+  hourFloorDate.setMinutes(0, 0, 0);
+  const hourFloorMs = hourFloorDate.getTime();
+  let startIdx = times.findIndex((t) => new Date(t).getTime() >= hourFloorMs);
   if (startIdx < 0) startIdx = Math.max(0, times.length - 6);
   const pastEnd = Math.max(1, startIdx + 1);
 
@@ -179,6 +232,7 @@ export async function fetchLiveOpenMeteo(
               hour: '2-digit',
               minute: '2-digit',
             });
+    const wCode = codeArr[idx] ?? null;
     forecastNext6h.push({
       time: rawTime,
       label,
@@ -186,7 +240,37 @@ export async function fetchLiveOpenMeteo(
       rain_mm: Math.round((rainArr[idx] ?? 0) * 10) / 10,
       gusts_kmh: Math.round(gustArr[idx] ?? 0),
       pressure_hpa: Math.round((pressArr[idx] ?? 1012) * 10) / 10,
+      weather_code: wCode,
+      weather_label: wmoCodeLabel(wCode),
     });
+  }
+
+  const ncTimes = nowcast.minutely_15?.time ?? [];
+  const ncPrecips = nowcast.minutely_15?.precipitation ?? [];
+  const ncCodes = (nowcast.minutely_15?.weather_code ?? []).filter(
+    (c): c is number => typeof c === 'number'
+  );
+  const curWmoCode =
+    nowcast.current?.weather_code ?? ecmwf.current?.weather_code ?? null;
+  const ncRain2h =
+    Math.round(
+      ncPrecips.reduce<number>((acc, p) => acc + (p ?? 0), 0) * 10
+    ) / 10;
+  const ncMaxCode = ncCodes.length ? Math.max(...ncCodes) : curWmoCode;
+  const ncHasStorm =
+    ncCodes.some((c) => c >= 95) || (curWmoCode != null && curWmoCode >= 95);
+  const ncHasRain =
+    ncCodes.some((c) => c >= 51) ||
+    (curWmoCode != null && curWmoCode >= 51) ||
+    ncRain2h >= 0.2;
+  let ncFirstRainTime: string | null = null;
+  for (let i = 0; i < ncTimes.length; i++) {
+    const c = nowcast.minutely_15?.weather_code?.[i];
+    const p = ncPrecips[i];
+    if ((typeof c === 'number' && c >= 51) || (typeof p === 'number' && p >= 0.1)) {
+      ncFirstRainTime = ncTimes[i].slice(-5);
+      break;
+    }
   }
 
   const maxRain = Math.max(...rains);
@@ -342,5 +426,15 @@ export async function fetchLiveOpenMeteo(
       },
     },
     forecast_next_6h: forecastNext6h,
+    live_observation: {
+      metar: null,
+      current_wmo_code: curWmoCode,
+      current_wmo_label: wmoCodeLabel(curWmoCode),
+      nowcast_rain_2h_mm: ncRain2h,
+      nowcast_has_storm: ncHasStorm,
+      nowcast_has_rain: ncHasRain,
+      nowcast_peak_label: wmoCodeLabel(ncMaxCode),
+      nowcast_first_rain_time: ncFirstRainTime,
+    },
   };
 }

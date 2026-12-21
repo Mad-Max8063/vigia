@@ -12,10 +12,11 @@ from pydantic import BaseModel, Field
 
 from backend.analog_engine import DATABASE_URL, build_live_vector, predict_suspensions_from_analogs
 from pgvector.psycopg import register_vector
+from backend.metar_live import get_metar_for_zone
 from backend.osint_feeds import get_osint_layers
 from backend.smn_cap import get_alert_for_coord
 
-DASHBOARD_CACHE_TTL = 120  # 2 minutos por zona para evitar rate-limits en Open-Meteo
+DASHBOARD_CACHE_TTL = 90  # 90 segundos por zona para balancear frescura y cuota Open-Meteo
 _DASHBOARD_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
 app = FastAPI(title="VigIA API", version="0.1.0")
@@ -64,8 +65,8 @@ async def fetch_open_meteo_model(
     params = {
         "latitude": lat,
         "longitude": lon,
-        "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure",
-        "hourly": "precipitation,surface_pressure,cloud_cover,wind_gusts_10m",
+        "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,wind_gusts_10m,wind_direction_10m,surface_pressure,weather_code",
+        "hourly": "precipitation,surface_pressure,cloud_cover,wind_gusts_10m,weather_code",
         "past_days": 3,
         "forecast_days": 2,
         "models": model,
@@ -74,6 +75,55 @@ async def fetch_open_meteo_model(
     resp = await client.get(url, params=params, timeout=12.0)
     resp.raise_for_status()
     return resp.json()
+
+
+async def fetch_open_meteo_nowcast(
+    client: httpx.AsyncClient, lat: float, lon: float
+) -> Dict[str, Any]:
+    """Consulta resolución 15-min (best_match) para detectar lluvia/tormentas convectivas inminentes."""
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "precipitation,rain,showers,weather_code,cloud_cover,wind_gusts_10m",
+        "minutely_15": "precipitation,rain,weather_code",
+        "forecast_minutely_15": 8,
+        "timezone": "America/Argentina/Buenos_Aires",
+    }
+    try:
+        resp = await client.get(url, params=params, timeout=10.0)
+        resp.raise_for_status()
+        return resp.json()
+    except httpx.HTTPError:
+        return {}
+
+
+def wmo_code_label(code: int | None) -> str:
+    if code is None:
+        return "Sin datos"
+    if code == 0:
+        return "Despejado"
+    if code in (1, 2):
+        return "Parcial nublado"
+    if code == 3:
+        return "Nublado"
+    if code in (45, 48):
+        return "Niebla"
+    if code in (51, 53, 55, 56, 57):
+        return "Llovizna"
+    if code in (61, 63, 66):
+        return "Lluvia"
+    if code in (65, 67):
+        return "Lluvia fuerte"
+    if code in (80, 81):
+        return "Chaparrones"
+    if code == 82:
+        return "Chaparrones fuertes"
+    if code == 95:
+        return "Tormenta eléctrica"
+    if code in (96, 99):
+        return "Tormenta c/ granizo"
+    return "Variable"
 
 
 async def fetch_air_quality(
@@ -338,7 +388,7 @@ async def cron_save_live_snapshots(
 
 @app.get("/health")
 async def health_check(response: Response) -> Dict[str, Any]:
-    response.headers["Cache-Control"] = "public, s-maxage=60, stale-while-revalidate=30"
+    response.headers["Cache-Control"] = "public, max-age=0, s-maxage=60, stale-while-revalidate=30, must-revalidate"
     db_ok = False
     snapshots_count = 0
     try:
@@ -365,9 +415,9 @@ async def get_dashboard(
     refresh: bool = Query(False),
 ) -> Dict[str, Any]:
     response.headers["Cache-Control"] = (
-        "no-store"
+        "no-store, no-cache, must-revalidate"
         if refresh
-        else "public, s-maxage=120, stale-while-revalidate=60"
+        else "public, max-age=0, s-maxage=90, stale-while-revalidate=30, must-revalidate"
     )
     zone_id, zone_info = resolve_zone(zone)
     now_mono = time.monotonic()
@@ -381,11 +431,13 @@ async def get_dashboard(
 
     async with httpx.AsyncClient() as client:
         try:
-            ecmwf, gfs, icon, air = await asyncio.gather(
+            ecmwf, gfs, icon, air, nowcast, metar = await asyncio.gather(
                 fetch_open_meteo_model(client, lat, lon, "ecmwf_ifs025"),
                 fetch_open_meteo_model(client, lat, lon, "gfs_seamless"),
                 fetch_open_meteo_model(client, lat, lon, "icon_seamless"),
                 fetch_air_quality(client, lat, lon),
+                fetch_open_meteo_nowcast(client, lat, lon),
+                get_metar_for_zone(client, zone_id, force_refresh=refresh),
             )
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"Error consultando Open-Meteo: {exc}")
@@ -423,14 +475,15 @@ async def get_dashboard(
     hourly_times = ec_hourly.get("time", [])
     hourly_clouds = ec_hourly.get("cloud_cover", [])
     hourly_gusts = ec_hourly.get("wind_gusts_10m", [])
+    hourly_codes = ec_hourly.get("weather_code", [])
 
     art_now = datetime.now(timezone(timedelta(hours=-3)))
-    now_naive = art_now.replace(tzinfo=None)
+    hour_floor = art_now.replace(tzinfo=None, minute=0, second=0, microsecond=0)
     now_idx = len(hourly_times) - 6 if len(hourly_times) >= 6 else len(hourly_times)
     if hourly_times:
         for i, t_str in enumerate(hourly_times):
             try:
-                if datetime.fromisoformat(t_str) >= now_naive:
+                if datetime.fromisoformat(t_str) >= hour_floor:
                     now_idx = i
                     break
             except ValueError:
@@ -457,6 +510,7 @@ async def get_dashboard(
                 break
             raw_t = hourly_times[idx]
             label = "Ahora" if step == 0 else raw_t[-5:]
+            w_code = int(hourly_codes[idx]) if idx < len(hourly_codes) and hourly_codes[idx] is not None else None
             forecast_next_6h.append({
                 "time": raw_t,
                 "label": label,
@@ -464,21 +518,60 @@ async def get_dashboard(
                 "rain_mm": round(float(hourly_precip[idx] or 0.0), 1) if idx < len(hourly_precip) else 0.0,
                 "gusts_kmh": int(round(float(hourly_gusts[idx] or 0))) if idx < len(hourly_gusts) else 0,
                 "pressure_hpa": round(float(pressures[idx] or 1012.0), 1) if idx < len(pressures) else 1012.0,
+                "weather_code": w_code,
+                "weather_label": wmo_code_label(w_code),
             })
 
+    # Procesar nowcast 15-min (best_match) para detectar lloviznas y tormentas convectivas en las próximas 2h
+    nc_cur = nowcast.get("current", {}) if isinstance(nowcast, dict) else {}
+    nc_15 = nowcast.get("minutely_15", {}) if isinstance(nowcast, dict) else {}
+    nc_times = nc_15.get("time", []) or []
+    nc_precips = nc_15.get("precipitation", []) or []
+    nc_codes = nc_15.get("weather_code", []) or []
+
+    cur_wmo_raw = nc_cur.get("weather_code", ecmwf.get("current", {}).get("weather_code"))
+    cur_wmo_code = int(cur_wmo_raw) if cur_wmo_raw is not None else None
+    cur_wmo_label = wmo_code_label(cur_wmo_code)
+    nc_rain_2h = round(sum(float(p) for p in nc_precips if p is not None), 1)
+    nc_valid_codes = [int(c) for c in nc_codes if c is not None]
+    nc_max_code = max(nc_valid_codes) if nc_valid_codes else cur_wmo_code
+    nc_has_storm = any(c >= 95 for c in nc_valid_codes) or (cur_wmo_code is not None and cur_wmo_code >= 95)
+    nc_has_rain = (
+        any(c >= 51 for c in nc_valid_codes)
+        or (cur_wmo_code is not None and cur_wmo_code >= 51)
+        or nc_rain_2h >= 0.2
+    )
+    nc_first_rain_time = None
+    for t_val, p_val, c_val in zip(nc_times, nc_precips, nc_codes):
+        if (c_val is not None and int(c_val) >= 51) or (p_val is not None and float(p_val) >= 0.1):
+            nc_first_rain_time = str(t_val)[-5:]
+            break
+
     cur_ec = ecmwf.get("current", {})
-    gust_val = int(round(max(gusts)))
+    metar_gust = metar.get("gusts_kmh") if metar else None
+    gust_val = int(round(max(gusts + ([metar_gust] if metar_gust else []))))
     gust_dir = deg_to_cardinal(float(cur_ec.get("wind_direction_10m", 225)))
 
     pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
     vis_km = 4.5 if pm25 > 35 else 8.0 if pm25 > 20 else 10.0
+    if metar and metar.get("visibility_km") is not None:
+        vis_km = min(vis_km, float(metar["visibility_km"]))
     air_status = "Humo / Bruma moderada" if pm25 > 35 else "Bruma leve" if pm25 > 20 else "Aire limpio"
+
+    metar_raining = bool(metar and metar.get("is_raining"))
+    metar_storm = bool(metar and metar.get("has_thunderstorm"))
+    live_precip_active = metar_raining or (cur_wmo_code is not None and cur_wmo_code >= 51) or max(rains) > 0.2
+    live_storm_active = metar_storm or nc_has_storm
 
     art_now = datetime.now(timezone(timedelta(hours=-3)))
 
-    fallback_alert_level = "yellow" if gust_val > 50 or max(rains) > 10 else "green"
+    fallback_alert_level = (
+        "yellow"
+        if gust_val > 50 or max(rains) > 10 or live_storm_active
+        else "green"
+    )
     fallback_alert_summary = (
-        "Vigilancia preliminar por ráfagas o lluvia estimada en modelos en vivo."
+        "Actividad convectiva o ráfagas detectadas en estaciones/nowcast 15 min."
         if fallback_alert_level == "yellow"
         else "Sin alertas oficiales activas para la zona seleccionada."
     )
@@ -495,8 +588,9 @@ async def get_dashboard(
                 ext_client,
                 lat,
                 lon,
-                max_rain=max(rains),
+                max_rain=max(max(rains), 3.0 if live_precip_active else 0.0),
                 vis_km=vis_km,
+                force_refresh=refresh,
             ),
         )
 
@@ -569,8 +663,20 @@ async def get_dashboard(
         "map_layers": {
             "radar_live": {
                 "active": True,
-                "max_dbz": 52 if max(rains) > 15 else 28 if max(rains) > 2 else 10,
-                "cell_label": "Celda activa" if max(rains) > 10 else "Sin eco severo",
+                "max_dbz": (
+                    52
+                    if max(rains) > 15 or live_storm_active
+                    else 32
+                    if max(rains) > 2 or live_precip_active
+                    else 10
+                ),
+                "cell_label": (
+                    "Tormenta activa / inminente"
+                    if live_storm_active
+                    else "Precipitación detectada"
+                    if live_precip_active or max(rains) > 2
+                    else "Sin eco severo"
+                ),
                 "movement": f"{gust_dir} ({int(gust_val * 0.6)} km/h)",
             },
             "lightning": {
@@ -610,6 +716,16 @@ async def get_dashboard(
             },
         },
         "forecast_next_6h": forecast_next_6h,
+        "live_observation": {
+            "metar": metar,
+            "current_wmo_code": cur_wmo_code,
+            "current_wmo_label": cur_wmo_label,
+            "nowcast_rain_2h_mm": nc_rain_2h,
+            "nowcast_has_storm": nc_has_storm,
+            "nowcast_has_rain": nc_has_rain,
+            "nowcast_peak_label": wmo_code_label(nc_max_code),
+            "nowcast_first_rain_time": nc_first_rain_time,
+        },
     }
     _DASHBOARD_CACHE[zone_id] = (time.monotonic(), payload)
     return payload
