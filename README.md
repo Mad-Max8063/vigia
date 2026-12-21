@@ -117,3 +117,11 @@ npm run dev
 ```
 
 *(Para cargar ERA5 desde cero en una base nueva: instalar `requirements-backfill.txt`, aplicar `backend/schema.sql` y ejecutar `backend/backfill_era5.py`.)*
+
+---
+
+## Contribuir y Licencia
+
+- **Cómo colaborar:** revisá [CONTRIBUTING.md](CONTRIBUTING.md) (flujo por fork + PR y criterios para mantener el stack en `$0/mes`).
+- **Licencia:** distribuido bajo [licencia MIT](LICENSE). Podés usarlo, adaptarlo a tu ciudad o proyecto propio, y enviar mejoras.
+- **Desarrollado por:** [Max Devs Solutions](https://maxdevssolutions.com/)

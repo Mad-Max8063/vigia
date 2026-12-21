@@ -679,6 +679,28 @@ export function App() {
             </p>
           </article>
         </section>
+
+        <footer className="flex flex-col items-center justify-between gap-2 border-t border-[#1E293B] pt-4 pb-2 text-xs text-[#64748B] sm:flex-row">
+          <p>
+            Desarrollado por{' '}
+            <a
+              href="https://maxdevssolutions.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[#38BDF8] transition hover:underline"
+            >
+              Max Devs Solutions
+            </a>
+          </p>
+          <a
+            href="https://github.com/Mad-Max8063/vigia"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="transition hover:text-[#94A3B8]"
+          >
+            Código abierto · MIT
+          </a>
+        </footer>
       </div>
     </div>
   );

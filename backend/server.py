@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List
 import httpx
 import psycopg
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -337,7 +337,8 @@ async def cron_save_live_snapshots(
 
 
 @app.get("/health")
-async def health_check() -> Dict[str, Any]:
+async def health_check(response: Response) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = "public, s-maxage=60, stale-while-revalidate=30"
     db_ok = False
     snapshots_count = 0
     try:
@@ -359,9 +360,15 @@ async def health_check() -> Dict[str, Any]:
 
 @app.get("/api/v1/dashboard")
 async def get_dashboard(
+    response: Response,
     zone: str = Query("AMBA Oeste"),
     refresh: bool = Query(False),
 ) -> Dict[str, Any]:
+    response.headers["Cache-Control"] = (
+        "no-store"
+        if refresh
+        else "public, s-maxage=120, stale-while-revalidate=60"
+    )
     zone_id, zone_info = resolve_zone(zone)
     now_mono = time.monotonic()
 
