@@ -5,5 +5,11 @@
     { "source": "/api/(.*)", "destination": "/api/index.py" },
     { "source": "/health", "destination": "/api/index.py" },
     { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "crons": [
+    {
+      "path": "/api/v1/cron/snapshot",
+      "schedule": "0 12 * * *"
+    }
   ]
 }

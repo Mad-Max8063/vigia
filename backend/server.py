@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from backend.analog_engine import DATABASE_URL, build_live_vector, predict_suspensions_from_analogs
+from pgvector.psycopg import register_vector
 from backend.osint_feeds import get_osint_layers
 from backend.smn_cap import get_alert_for_coord
 
@@ -173,6 +174,165 @@ async def report_outcome(
         "zone_id": zone_id,
         "activity_type": payload.activity_type,
         "severity": payload.severity,
+    }
+
+
+@app.get("/api/v1/cron/snapshot")
+async def cron_save_live_snapshots(
+    authorization: str | None = Header(default=None),
+) -> Dict[str, Any]:
+    """Guarda un snapshot real en vivo de las 4 zonas en Neon (pgvector).
+
+    Pensado para ejecutarse vía Vercel Cron (y protegido si CRON_SECRET está definido).
+    """
+    cron_secret = os.getenv("CRON_SECRET", "").strip()
+    if cron_secret:
+        expected = f"Bearer {cron_secret}"
+        if not authorization or not hmac.compare_digest(authorization, expected):
+            raise HTTPException(status_code=401, detail="No autorizado.")
+
+    art_now = datetime.now(timezone(timedelta(hours=-3)))
+    saved_zones: List[str] = []
+    auto_events = 0
+
+    async with httpx.AsyncClient() as client:
+        with psycopg.connect(DATABASE_URL, connect_timeout=8) as conn:
+            register_vector(conn)
+            with conn.cursor() as cur:
+                for zone_id, zone_info in ZONES.items():
+                    lat, lon = zone_info["coords"]
+                    ecmwf, air = await asyncio.gather(
+                        fetch_open_meteo_model(client, lat, lon, "ecmwf_ifs025"),
+                        fetch_air_quality(client, lat, lon),
+                    )
+                    cur_ec = ecmwf.get("current", {})
+                    ec_hourly = ecmwf.get("hourly", {})
+                    hourly_times = ec_hourly.get("time", [])
+                    hourly_precip = ec_hourly.get("precipitation", [])
+                    pressures = ec_hourly.get("surface_pressure", [])
+
+                    now_naive = art_now.replace(tzinfo=None)
+                    now_idx = len(hourly_times) - 1 if hourly_times else 0
+                    for i, t_str in enumerate(hourly_times):
+                        try:
+                            if datetime.fromisoformat(t_str) >= now_naive:
+                                now_idx = i
+                                break
+                        except ValueError:
+                            continue
+
+                    past_end = max(1, now_idx + 1) if hourly_times else len(hourly_precip)
+                    rain_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
+                    rain_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
+                    recent_p = [float(p) for p in pressures[max(0, past_end - 5):past_end] if p is not None]
+                    pressure_delta = round(recent_p[-1] - recent_p[0], 1) if len(recent_p) >= 2 else 0.0
+
+                    temp_c = float(cur_ec.get("temperature_2m", 20.0))
+                    humidity_pct = float(cur_ec.get("relative_humidity_2m", 60.0))
+                    pressure_hpa = float(cur_ec.get("surface_pressure", 1012.0))
+                    wind_speed = float(cur_ec.get("wind_speed_10m", 10.0))
+                    wind_gust = float(cur_ec.get("wind_gusts_10m", 15.0))
+                    wind_dir = float(cur_ec.get("wind_direction_10m", 225.0))
+                    rain_1h = float(cur_ec.get("precipitation", 0.0))
+                    pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
+                    vis_m = 4500.0 if pm25 > 35 else 8000.0 if pm25 > 20 else 10000.0
+
+                    vec = build_live_vector(
+                        zone_id=zone_id,
+                        temp_c=temp_c,
+                        humidity_pct=humidity_pct,
+                        pressure_hpa=pressure_hpa,
+                        pressure_delta_3h=pressure_delta,
+                        wind_speed_kmh=wind_speed,
+                        wind_gust_kmh=wind_gust,
+                        wind_dir_deg=wind_dir,
+                        rain_1h_mm=rain_1h,
+                        rain_24h_mm=float(rain_24h),
+                        rain_72h_mm=float(rain_72h),
+                        cape_jkg=0.0,
+                        pm25=pm25,
+                        visibility_m=vis_m,
+                        observed_at=art_now,
+                    )
+                    if vec is None:
+                        continue
+
+                    cur.execute(
+                        """
+                        INSERT INTO weather_snapshots (
+                            zone_id, observed_at, source, temp_c, humidity_pct,
+                            pressure_hpa, pressure_delta_3h, wind_speed_kmh, wind_gust_kmh,
+                            wind_dir_deg, rain_1h_mm, rain_24h_mm, rain_72h_mm,
+                            lightning_count_30km, cape_jkg, pm25, pm10, visibility_m,
+                            day_of_year, state_vector
+                        ) VALUES (
+                            %s, %s, 'LIVE', %s, %s,
+                            %s, %s, %s, %s,
+                            %s, %s, %s, %s,
+                            0, 0.0, %s, NULL, %s,
+                            %s, %s
+                        )
+                        RETURNING id;
+                        """,
+                        (
+                            zone_id,
+                            art_now,
+                            temp_c,
+                            humidity_pct,
+                            pressure_hpa,
+                            pressure_delta,
+                            wind_speed,
+                            wind_gust,
+                            int(round(wind_dir)),
+                            rain_1h,
+                            float(rain_24h),
+                            float(rain_72h),
+                            pm25,
+                            vis_m,
+                            art_now.timetuple().tm_yday,
+                            vec,
+                        ),
+                    )
+                    snap_id = int(cur.fetchone()[0])
+                    saved_zones.append(zone_id)
+
+                    if wind_gust >= 60:
+                        cur.execute(
+                            """
+                            INSERT INTO event_outcomes (
+                                snapshot_id, activity_type, severity, lead_time_min, notes, confirmed_by
+                            ) VALUES (%s, 'flight', 'delay', 30, %s, 'live_cron_auto')
+                            """,
+                            (snap_id, f"Auto LIVE: ráfagas {round(wind_gust)} km/h"),
+                        )
+                        auto_events += 1
+                    if rain_1h >= 15 or wind_gust >= 65:
+                        cur.execute(
+                            """
+                            INSERT INTO event_outcomes (
+                                snapshot_id, activity_type, severity, lead_time_min, notes, confirmed_by
+                            ) VALUES (%s, 'football', 'full_suspension', 15, %s, 'live_cron_auto')
+                            """,
+                            (snap_id, f"Auto LIVE: lluvia {rain_1h} mm/h o ráfagas {round(wind_gust)} km/h"),
+                        )
+                        auto_events += 1
+                    if rain_72h >= 80 and rain_1h >= 5:
+                        cur.execute(
+                            """
+                            INSERT INTO event_outcomes (
+                                snapshot_id, activity_type, severity, lead_time_min, notes, confirmed_by
+                            ) VALUES (%s, 'train', 'partial_suspension', 45, %s, 'live_cron_auto')
+                            """,
+                            (snap_id, f"Auto LIVE: suelo saturado 72h ({round(rain_72h, 1)} mm) + lluvia activa"),
+                        )
+                        auto_events += 1
+            conn.commit()
+
+    return {
+        "status": "ok",
+        "saved_zones": saved_zones,
+        "auto_events": auto_events,
+        "observed_at": art_now.isoformat(),
     }
 
 
