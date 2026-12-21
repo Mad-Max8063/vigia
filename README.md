@@ -1,6 +1,6 @@
-# VigIA · Inteligencia Meteorológica
+# VigIA · Monitor del clima AMBA
 
-Plataforma **abierta, gratuita y transparente** de monitoreo meteorológico hiperlocal, radar/satélite en vivo y predicción de impacto/suspensiones para Argentina (**AMBA**).
+Dashboard **open-source y transparente** de clima en vivo para el **AMBA** (`AMBA Oeste`, `Aeroparque (AEP)`, `Ezeiza (EZE)` y `CABA Norte`): consenso multimodelo, radar/satélite en tiempo real y búsqueda experimental de análogos históricos ERA5.
 
 - **App en vivo:** https://vigia-dashboard-two.vercel.app
 - **Health check:** https://vigia-dashboard-two.vercel.app/health
@@ -14,7 +14,7 @@ Plataforma **abierta, gratuita y transparente** de monitoreo meteorológico hipe
 ## Qué hace VigIA
 
 1. **Consenso multimodelo en vivo:** consulta simultáneamente **ECMWF**, **GFS** e **ICON** vía Open-Meteo (+ calidad del aire **PM2.5** y pronóstico horario real de las próximas **6 horas**, cruzando medianoche sin recortes). Calcula un índice de confianza según la dispersión entre modelos.
-2. **Predicción de impacto con memoria histórica (`pgvector` + ERA5):** transforma las variables actuales en un vector ponderado de **16 dimensiones** (`backend/analog_engine.py`) y busca los `k=20` estados históricos más similares (índice **HNSW** + ponderación **RBF**) sobre **96.830+ snapshots horarios de ERA5 (2021–2026)** almacenados en **Neon PostgreSQL**.
+2. **Estimación de impacto por análogos históricos (`pgvector` + ERA5, experimental):** transforma las variables actuales en un vector ponderado de **16 dimensiones** (`backend/analog_engine.py`) y busca los `k=20` estados históricos más similares (índice **HNSW** + ponderación **RBF**) sobre **96.830+ snapshots horarios de ERA5 (2021–2026)** almacenados en **Neon PostgreSQL**. Las etiquetas iniciales en `event_outcomes` parten de umbrales físicos (*bootstrap* de lluvia/viento) y se van afinando con eventos confirmados.
 3. **Memoria viva automática (Vercel Cron):** todos los días a las **09:00 hs ART** (`0 12 * * *`), `/api/v1/cron/snapshot` guarda el estado real de las 4 zonas (`AMBA_OESTE`, `AEP`, `EZE`, `CABA_NORTE`) en Neon y auto-etiqueta eventos severos en `event_outcomes`.
 4. **Mapa táctico real + Radar + Satélite:**
    - Mapa base oscuro **OpenStreetMap** (sin API keys ni marcas de agua).
