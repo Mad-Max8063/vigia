@@ -145,6 +145,14 @@ export interface LiveObservation {
   nowcast_first_rain_time: string | null;
 }
 
+export interface AiAnalysis {
+  summary: string;
+  recommendation: string;
+  provider: string;
+  model: string;
+  generated_at: string;
+}
+
 export interface WeatherDashboardData {
   zone: ZoneInfo;
   smn_cap_alert: SmnCapAlert;
@@ -153,5 +161,6 @@ export interface WeatherDashboardData {
   multi_model_consensus: MultiModelConsensus;
   critical_variables: CriticalVariables;
   forecast_next_6h?: HourlyForecastPoint[];
+  ai_analysis?: AiAnalysis | null;
   live_observation?: LiveObservation;
 }

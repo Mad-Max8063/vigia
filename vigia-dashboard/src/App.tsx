@@ -422,6 +422,17 @@ export function App() {
           ? 'Recomendación: suelo con saturación media-alta, vigilar anegamientos ante chaparrones.'
           : 'Recomendación: sin señal de tormenta inmediata en estaciones ni modelos.';
 
+  const aiAnalysis = dashboard.ai_analysis ?? null;
+  const activeSummary = aiAnalysis?.summary || aiSummaryParts.join(' ');
+  const activeRecommendation = aiAnalysis?.recommendation || aiRecommendation;
+  const aiBadgeLabel = aiAnalysis
+    ? aiAnalysis.provider === 'gemini'
+      ? `IA · ${aiAnalysis.model.replace('gemini-', 'Gemini ').replace('-flash-lite', ' Lite')}`
+      : aiAnalysis.provider === 'groq'
+        ? 'IA · Groq'
+        : `IA · ${aiAnalysis.provider}`
+    : 'Motor táctico';
+
   return (
     <div className="min-h-screen px-4 py-4 sm:px-6 lg:px-7">
       <div className="mx-auto max-w-[1440px] space-y-4">
@@ -698,14 +709,28 @@ export function App() {
         <section className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-sm font-bold text-[#F8FAFC]">
-                Análisis IA · Pronóstico Táctico (próximas 6h)
-              </h2>
-              <p className="mt-0.5 text-xs text-[#94A3B8]">
-                {aiSummaryParts.join(' ')}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[#F8FAFC]">
+                  Análisis IA · Pronóstico Táctico (próximas 6h)
+                </h2>
+                <span
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono-tabular text-[10px] font-semibold ${
+                    aiAnalysis
+                      ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8]'
+                      : 'border-[#334155] bg-[#0B1120] text-[#94A3B8]'
+                  }`}
+                  title={
+                    aiAnalysis
+                      ? `Generado con ${aiAnalysis.model} (${formatObservedTime(aiAnalysis.generated_at)} hs)`
+                      : 'Resumen generado con reglas locales (sin LLM externo)'
+                  }
+                >
+                  {aiBadgeLabel}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-[#94A3B8]">{activeSummary}</p>
               <p className="mt-1 text-xs font-medium text-[#38BDF8]">
-                {aiRecommendation}
+                {activeRecommendation}
               </p>
             </div>
 

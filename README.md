@@ -93,6 +93,8 @@ VigIA/
 ## Variables de entorno
 
 - `DATABASE_URL` — Connection string de PostgreSQL con `pgvector` (ej. Neon Free).
+- `GEMINI_API_KEY` — Opcional: habilita el diagnóstico táctico redactado por **Gemini Flash-Lite** (caché 15 min por zona; fallback automático a reglas locales).
+- `GROQ_API_KEY` — Opcional: respaldo LLM vía Groq si Gemini no responde o llega a límite.
 - `SMN_CAP_FEED_URL` — URL del feed CAP/RSS oficial de alertas SMN (opcional).
 - `OSINT_CAMERAS_URL` / `OSINT_LIGHTNING_URL` — Endpoints externos opcionales.
 - `REPORT_ADMIN_KEY` — Habilita y protege `POST /api/v1/report-outcome`.
