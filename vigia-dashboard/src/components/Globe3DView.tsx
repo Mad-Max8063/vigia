@@ -1,7 +1,11 @@
 import * as maplibregl from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useEffect, useRef, useState } from 'react';
 import type { PublicCameraPin, ZoneName } from '../types/weather';
+
+// Necesario en Vite + MapLibre v6 para que el Web Worker resuelva en producción
+maplibregl.setWorkerUrl(workerUrl);
 
 interface Globe3DViewProps {
   zoneName: ZoneName;
@@ -485,7 +489,7 @@ export function Globe3DView({
       </div>
 
       {/* Barra inferior de capas y telemetría */}
-      <div className="pointer-events-none absolute right-14 bottom-4 left-3 z-20 flex flex-wrap items-end justify-between gap-2">
+      <div className="pointer-events-none absolute right-14 bottom-10 left-3 z-20 flex flex-wrap items-end justify-between gap-2">
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1E293B] bg-[#0B1120]/88 p-1.5 backdrop-blur-md">
           <button
             type="button"
