@@ -1,11 +1,13 @@
 import L from 'leaflet';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type {
   HourlyForecastPoint,
   MapLayers,
   PublicCameraPin,
   ZoneName,
 } from '../types/weather';
+
+const Globe3DView = lazy(() => import('./Globe3DView'));
 
 export interface LayerToggleState {
   radar_live: boolean;
@@ -30,27 +32,6 @@ interface RainViewerResponse {
 }
 
 const RAINVIEWER_API = 'https://api.rainviewer.com/public/weather-maps.json';
-
-const GODS_EYE_BASE_URL =
-  import.meta.env.VITE_GODS_EYE_URL ?? 'https://godseyeview.ai';
-
-function buildGodsEyeUrl(
-  lat: number,
-  lon: number,
-  layers: LayerToggleState
-): string {
-  // God's Eye View lee la vista y capas desde el hash (#v=2&...), no query string (?...)
-  const params = new URLSearchParams({
-    v: '2',
-    lat: lat.toFixed(4),
-    lon: lon.toFixed(4),
-    alt: '35000', // ~35 km de altura para ver todo el corredor AMBA
-  });
-  if (layers.radar_live) params.set('radar', '1');
-  if (layers.lightning) params.set('lightning', '1');
-  if (layers.public_cameras) params.set('cams', '1');
-  return `${GODS_EYE_BASE_URL}/#${params.toString()}`;
-}
 
 interface TacticalMapProps {
   zoneName: ZoneName;
@@ -180,13 +161,17 @@ export function TacticalMap({
   );
   const [frameIndex, setFrameIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [is3DOpen, setIs3DOpen] = useState<boolean>(false);
   const [cloudRefreshEpoch, setCloudRefreshEpoch] = useState<number>(() =>
     Math.floor(Date.now() / (10 * 60 * 1000))
   );
 
   const [lat, lon] = center;
-  const godsEyeUrl = buildGodsEyeUrl(lat, lon, activeLayers);
   const dbz = layers.radar_live.max_dbz;
+  const activeRadarTileUrl = radarFrames.length
+    ? `${radarHost}${radarFrames[Math.max(0, Math.min(radarFrames.length - 1, frameIndex))].path}/256/{z}/{x}/{y}/2/1_1.png`
+    : null;
+  const activeCloudTileUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png?_t=${cloudRefreshEpoch}-${refreshNonce}`;
 
   // Inicializar mapa Leaflet una sola vez
   useEffect(() => {
@@ -518,8 +503,7 @@ export function TacticalMap({
 
     if (!activeLayers.clouds || activeLayers.simulation) return;
 
-    const cloudTileUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png?_t=${cloudRefreshEpoch}-${refreshNonce}`;
-    cloudsLayerRef.current = L.tileLayer(cloudTileUrl, {
+    cloudsLayerRef.current = L.tileLayer(activeCloudTileUrl, {
       opacity: 0.52,
       zIndex: 350,
       maxNativeZoom: 6,
@@ -527,7 +511,7 @@ export function TacticalMap({
       className: 'vigia-clouds-layer',
       attribution: 'NASA GIBS GOES-East IR',
     }).addTo(map);
-  }, [activeLayers.clouds, activeLayers.simulation, cloudRefreshEpoch, refreshNonce]);
+  }, [activeLayers.clouds, activeLayers.simulation, activeCloudTileUrl]);
 
   // Actualizar tile layer de RainViewer según toggle y frame actual
   useEffect(() => {
@@ -792,12 +776,11 @@ export function TacticalMap({
               );
             })}
 
-            <a
-              href={godsEyeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
+              onClick={() => setIs3DOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/10 px-2.5 py-1.5 text-[11px] font-bold text-[#38BDF8] transition hover:bg-[#38BDF8]/20 sm:py-1"
-              title="Inspeccionar esta zona en el globo 3D de God's Eye View"
+              title="Abrir globo 3D nativo con satélite, nubes GOES-East y radar en vivo"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -814,7 +797,7 @@ export function TacticalMap({
                 />
               </svg>
               <span>Vista 3D</span>
-            </a>
+            </button>
           </div>
 
           {/* Telemetría rápida del radar */}
@@ -966,6 +949,29 @@ export function TacticalMap({
           })}
         </div>
       </div>
+      {is3DOpen && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-[#020617]/95 text-sm font-semibold text-[#38BDF8]">
+              Cargando globo 3D…
+            </div>
+          }
+        >
+          <Globe3DView
+            zoneName={zoneName}
+            center={center}
+            radarTileUrl={activeRadarTileUrl}
+            cloudTileUrl={activeCloudTileUrl}
+            dbz={dbz}
+            windDirection={windDirection}
+            windSpeedKmh={windSpeedKmh}
+            cameras={layers.public_cameras.pins}
+            initialShowRadar={activeLayers.radar_live}
+            initialShowClouds={activeLayers.clouds}
+            onClose={() => setIs3DOpen(false)}
+          />
+        </Suspense>
+      )}
     </section>
   );
 }

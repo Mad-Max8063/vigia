@@ -21,7 +21,7 @@ Dashboard **open-source y transparente** de clima en vivo para el **AMBA** (`AMB
    - **Radar en vivo (RainViewer):** frames reales de las últimas 2 horas.
    - **Nubes satelitales infrarrojas (NASA GIBS `GOES-East Band 13`):** cobertura nubosa real sobre Sudamérica y Argentina.
    - **Capa `Simulación` (exclusiva):** visualización sintética estilo **SINARAME ZH MAX [dBZ]** georreferenciada (acompaña pan y zoom), guiada por viento real, `cloud_cover` y `rain_mm`. Solo anima al apretar **Play** e incluye el aviso explícito *"Estimación visual · no oficial SMN"*.
-   - **Botón `Vista 3D`:** enlace con hash routing (`#v=2&lat=...&lon=...`) hacia God's Eye View centrado en la zona seleccionada.
+   - **Botón `Vista 3D`:** globo 3D nativo con **MapLibre GL** (satélite Esri World Imagery, nubes GOES-East, radar RainViewer y anillos/cámaras del AMBA) sin salir de VigIA.
 5. **Alertas SMN CAP y capas OSINT:** parser CAP 1.2 / RSS con ray-casting de polígonos (`backend/smn_cap.py`) y hooks configurables para rayos y cámaras públicas (`backend/osint_feeds.py`).
 
 ---
@@ -64,7 +64,8 @@ VigIA/
 │   ├── public/favicon.svg        # Favicon VigIA
 │   └── src/
 │       ├── App.tsx               # Header, sidebar IA/consenso, panel pronóstico 6h y variables críticas
-│       ├── components/TacticalMap.tsx  # Leaflet + RainViewer + NASA GIBS + Simulación + Vista 3D
+│       ├── components/TacticalMap.tsx  # Leaflet + RainViewer + NASA GIBS + Simulación + botón Vista 3D
+│       ├── components/Globe3DView.tsx  # Globo 3D nativo MapLibre GL (lazy-loaded)
 │       ├── data/liveFallback.ts  # Fallback directo a Open-Meteo
 │       ├── data/weatherSnapshot.ts     # Snapshot de respaldo local
 │       └── types/weather.ts      # Tipos TypeScript
