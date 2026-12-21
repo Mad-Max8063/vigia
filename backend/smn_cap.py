@@ -168,8 +168,22 @@ async def get_alert_for_coord(
     fallback_level: str = "green",
     fallback_summary: str = "Sin alertas oficiales activas para la zona seleccionada.",
 ) -> Dict[str, Any]:
-    """Devuelve la alerta de mayor severidad cuyo polígono contenga (lat, lon)."""
-    alerts = await fetch_active_cap_alerts(client)
+    """Devuelve la alerta de mayor severidad cuyo polígono contenga (lat, lon).
+
+    Si el feed CAP del SMN no responde o no está disponible, nunca informa
+    un falso 'SIN ALERTAS' oficial: marca la lectura como no verificada y
+    adjunta el enlace directo a smn.gob.ar/alertas.
+    """
+    smn_url = "https://www.smn.gob.ar/alertas"
+    feed_ok = False
+    now = time.time()
+    if now - _CACHE["timestamp"] < CACHE_TTL_SECONDS and _CACHE["timestamp"] > 0:
+        alerts = _CACHE["alerts"]
+        feed_ok = True
+    else:
+        alerts = await fetch_active_cap_alerts(client)
+        feed_ok = _CACHE["timestamp"] > 0
+
     matching = [
         a for a in alerts
         if not a["polygons"] or any(_point_in_polygon(lat, lon, poly) for poly in a["polygons"])
@@ -183,12 +197,30 @@ async def get_alert_for_coord(
             "title": top["title"],
             "valid_until": top["valid_until"],
             "summary": top["summary"],
+            "source": "smn_cap",
+            "official_url": smn_url,
+        }
+
+    if feed_ok:
+        return {
+            "level": fallback_level,
+            "label": LEVEL_LABELS.get(fallback_level, "SIN ALERTAS"),
+            "title": "Vigilancia meteorológica" if fallback_level != "green" else "Condiciones normales",
+            "valid_until": "23:59 hs",
+            "summary": fallback_summary,
+            "source": "smn_cap",
+            "official_url": smn_url,
         }
 
     return {
-        "level": fallback_level,
-        "label": LEVEL_LABELS.get(fallback_level, "SIN ALERTAS"),
-        "title": "Vigilancia meteorológica" if fallback_level != "green" else "Condiciones normales",
-        "valid_until": "23:59 hs",
-        "summary": fallback_summary,
+        "level": "yellow" if fallback_level == "yellow" else "green",
+        "label": "SMN NO VERIFICADO",
+        "title": "Verificar smn.gob.ar/alertas",
+        "valid_until": "En vivo",
+        "summary": (
+            "El feed CAP del SMN no respondió. No se puede confirmar si hay alertas "
+            "o avisos a corto plazo vigentes — verificá directo en smn.gob.ar/alertas."
+        ),
+        "source": "fallback",
+        "official_url": smn_url,
     }

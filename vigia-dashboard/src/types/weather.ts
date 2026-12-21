@@ -23,6 +23,8 @@ export interface SmnCapAlert {
   title: string;
   valid_until: string;
   summary: string;
+  source?: string;
+  official_url?: string;
 }
 
 export interface PublicCameraPin {

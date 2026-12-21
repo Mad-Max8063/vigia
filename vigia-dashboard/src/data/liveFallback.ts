@@ -215,16 +215,16 @@ export async function fetchLiveOpenMeteo(
     },
     smn_cap_alert: {
       level: alertLevel,
-      label: alertLevel === 'yellow' ? 'ALERTA AMARILLA' : 'SIN ALERTAS',
-      title:
+      label:
         alertLevel === 'yellow'
-          ? 'Vigilancia meteorológica'
-          : 'Condiciones normales',
-      valid_until: '23:59 hs',
+          ? 'ALERTA AMARILLA (MOD)'
+          : 'SMN NO VERIFICADO',
+      title: 'Verificar smn.gob.ar/alertas',
+      valid_until: 'En vivo',
       summary:
-        alertLevel === 'yellow'
-          ? 'Vigilancia preliminar por ráfagas o lluvia estimada en modelos en vivo.'
-          : 'Sin condiciones severas detectadas en los modelos en vivo (Open-Meteo).',
+        'Lectura directa de modelos Open-Meteo sin feed CAP oficial del SMN. Confirmá alertas vigentes en smn.gob.ar/alertas.',
+      source: 'fallback',
+      official_url: 'https://www.smn.gob.ar/alertas',
     },
     map_layers: {
       radar_live: {

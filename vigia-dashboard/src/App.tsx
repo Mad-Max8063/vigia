@@ -210,7 +210,16 @@ export function App() {
     critical_variables: vars,
   } = dashboard;
 
-  const alertStyle = ALERT_BADGE[alert.level];
+  const isUnverifiedSmn = alert.source === 'fallback';
+  const alertStyle = isUnverifiedSmn
+    ? {
+        pill: 'border-[#F59E0B]/45 bg-[#F59E0B]/10 text-[#FCD34D] hover:bg-[#F59E0B]/18',
+        dot: 'bg-[#F59E0B]',
+        borderLeft: 'border-l-[#F59E0B]',
+        text: 'text-[#FCD34D]',
+      }
+    : ALERT_BADGE[alert.level];
+  const smnAlertUrl = alert.official_url ?? 'https://www.smn.gob.ar/alertas';
   const trendLabel =
     vars.pressure_delta_3h.trend === 'down'
       ? 'En descenso'
@@ -326,9 +335,12 @@ export function App() {
             </select>
           </div>
 
-          {/* Centro: Badge de Alerta SMN CAP */}
-          <div
-            className={`inline-flex items-center gap-2 self-start rounded-full border px-3.5 py-1.5 text-xs font-semibold lg:self-center ${alertStyle.pill}`}
+          {/* Centro: Badge de Alerta SMN CAP (clickeable directo al SMN oficial) */}
+          <a
+            href={smnAlertUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`inline-flex items-center gap-2 self-start rounded-full border px-3.5 py-1.5 text-xs font-semibold transition lg:self-center ${alertStyle.pill}`}
             title={alert.summary}
           >
             <span className="relative flex h-2 w-2">
@@ -342,11 +354,16 @@ export function App() {
             <span className="tracking-wide">{alert.label}</span>
             <span className="opacity-50">·</span>
             <span className="text-[#F8FAFC]/90">{alert.title}</span>
-            <span className="hidden opacity-50 sm:inline">·</span>
-            <span className="hidden font-mono-tabular font-normal text-[#F8FAFC]/75 sm:inline">
-              Hasta {alert.valid_until}
-            </span>
-          </div>
+            {!isUnverifiedSmn && (
+              <>
+                <span className="hidden opacity-50 sm:inline">·</span>
+                <span className="hidden font-mono-tabular font-normal text-[#F8FAFC]/75 sm:inline">
+                  Hasta {alert.valid_until}
+                </span>
+              </>
+            )}
+            <span className="opacity-70" aria-hidden="true">↗</span>
+          </a>
 
           {/* Derecha: Timestamp + estado de conexión */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs lg:justify-end">
