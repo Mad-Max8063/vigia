@@ -273,9 +273,10 @@ export function TacticalMap({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Sincronizar capa Simulación con el switch LIVE / +1h..+6h
+  // Sincronizar capa Simulación con el switch LIVE / +1h..+6h (y frenar Play al volver a 0)
   useEffect(() => {
     if (forecastOffsetHours === 0) {
+      setIsPlaying(false);
       setActiveLayers((prev) =>
         prev.simulation ? { ...prev, simulation: false } : prev
       );
@@ -677,32 +678,47 @@ export function TacticalMap({
     windSpeedKmh,
   ]);
 
+  function exitSimulation() {
+    setIsPlaying(false);
+    setActiveLayers((prev) =>
+      prev.simulation ? { ...prev, simulation: false } : prev
+    );
+    if (forecastOffsetHours > 0) {
+      onForecastOffsetChange(0);
+    }
+  }
+
   function toggleLayer(key: keyof LayerToggleState) {
     if (key === 'simulation') {
-      const nextSim = !activeLayers.simulation;
-      setActiveLayers((prev) => ({ ...prev, simulation: nextSim }));
-      if (nextSim && forecastOffsetHours === 0) {
+      if (activeLayers.simulation) {
+        exitSimulation();
+      } else {
         setIsPlaying(false);
-        onForecastOffsetChange(1);
-      } else if (!nextSim && forecastOffsetHours > 0) {
+        setActiveLayers((prev) => ({ ...prev, simulation: true }));
+        if (forecastOffsetHours === 0) {
+          onForecastOffsetChange(1);
+        }
+      }
+      return;
+    }
+
+    if (
+      activeLayers.simulation &&
+      (key === 'radar_live' || key === 'clouds')
+    ) {
+      setIsPlaying(false);
+      setActiveLayers((prev) => ({
+        ...prev,
+        [key]: true,
+        simulation: false,
+      }));
+      if (forecastOffsetHours > 0) {
         onForecastOffsetChange(0);
       }
       return;
     }
 
-    setActiveLayers((prev) => {
-      const next = { ...prev, [key]: !prev[key] };
-      if ((key === 'radar_live' || key === 'clouds') && next[key]) {
-        next.simulation = false;
-      }
-      return next;
-    });
-    if (key === 'radar_live' || key === 'clouds') {
-      setIsPlaying(false);
-      if (forecastOffsetHours > 0) {
-        onForecastOffsetChange(0);
-      }
-    }
+    setActiveLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
   return (
@@ -749,8 +765,15 @@ export function TacticalMap({
               </div>
             </div>
 
-            <div className="pointer-events-none absolute bottom-3 left-3 z-[500] rounded-lg border border-[#A855F7]/35 bg-[#0B1120]/82 px-2.5 py-1 text-[10px] font-medium text-[#E9D5FF]/90 backdrop-blur-md">
-              Estimación visual · no oficial SMN
+            <div className="pointer-events-auto absolute bottom-3 left-3 z-[500] flex items-center gap-2 rounded-lg border border-[#A855F7]/35 bg-[#0B1120]/88 px-2.5 py-1 text-[10px] font-medium text-[#E9D5FF]/90 backdrop-blur-md">
+              <span>Estimación visual · no oficial SMN</span>
+              <button
+                type="button"
+                onClick={exitSimulation}
+                className="rounded border border-[#A855F7]/50 bg-[#A855F7]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#F8FAFC] transition hover:bg-[#A855F7]/35"
+              >
+                ✕ Salir
+              </button>
             </div>
           </>
         )}
@@ -759,7 +782,11 @@ export function TacticalMap({
         <div className="pointer-events-none absolute top-3 right-3 left-3 z-[500] flex flex-wrap items-center justify-between gap-2">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 p-1.5 backdrop-blur-md">
             {LAYER_META.map(({ key, label, activeClass }) => {
-              const isOn = activeLayers[key];
+              const isOn =
+                (key === 'radar_live' || key === 'clouds') &&
+                activeLayers.simulation
+                  ? false
+                  : activeLayers[key];
               return (
                 <button
                   key={key}
