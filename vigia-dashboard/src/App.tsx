@@ -1,3 +1,4 @@
+import { Contacts, Feedback } from './components/Feedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TacticalMap } from './components/TacticalMap';
 import { fetchLiveOpenMeteo } from './data/liveFallback';
@@ -288,6 +289,7 @@ export function App() {
             <p>Sin conexión a las fuentes. Alertas sin verificar.</p>
             <a className="text-sky-300 underline" href="https://www.smn.gob.ar/alertas">Consultar el SMN</a>
             <button className="rounded-lg bg-sky-800 p-3" onClick={handleManualRefresh}>Reintentar</button>
+            <Contacts />
           </>
         )}
       </main>
@@ -977,6 +979,8 @@ export function App() {
             Código abierto · MIT
           </a>
         </footer>
+        <div className="pb-20"><Contacts /></div>
+        <Feedback dashboard={dashboard} direct={status === 'live-direct'} endpoint={API_BASE_URL.replace(/dashboard$/, 'feedback')}/>
       </div>
     </div>
   );
