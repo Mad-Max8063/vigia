@@ -7,6 +7,7 @@ from typing import Dict, Any, List
 
 import psycopg
 from dotenv import load_dotenv
+from pgvector import Vector
 from pgvector.psycopg import register_vector
 
 load_dotenv()
@@ -31,7 +32,7 @@ def build_live_vector(
     temp_c: float,
     humidity_pct: float,
     pressure_hpa: float,
-    pressure_delta_3h: float,
+    pressure_delta_3h: float | None,
     wind_speed_kmh: float,
     wind_gust_kmh: float,
     wind_dir_deg: float,
@@ -45,6 +46,9 @@ def build_live_vector(
 ) -> List[float] | None:
     scaler = load_scaler(zone_id)
     if not scaler:
+        return None
+
+    if pressure_delta_3h is None:
         return None
 
     rad_wind = math.radians(wind_dir_deg)
@@ -76,107 +80,96 @@ def build_live_vector(
         sigma = scaler["stds"][col] if scaler["stds"][col] > 1e-6 else 1.0
         w = scaler["weights"][col]
         vec.append(float(w * ((features[col] - mu) / sigma)))
-    return vec
+    return vec if all(map(math.isfinite, vec)) else None
 
 
-def _severity_from_prob(prob_pct: int) -> str:
-    if prob_pct >= 75:
-        return "red"
-    if prob_pct >= 55:
-        return "orange"
-    if prob_pct >= 30:
-        return "yellow"
-    return "green"
+# Compare regular ERA5 samples to avoid oversampling storm hours. Legacy LIVE
+# vectors also contain unscaled visibility and a four-hour pressure change.
+ANALOG_SQL = """
+    WITH candidates AS (
+        SELECT DISTINCT ON (date_trunc('hour', observed_at AT TIME ZONE 'UTC'))
+            id, state_vector, observed_at
+        FROM weather_snapshots
+        WHERE zone_id = %s AND observed_at < NOW() - INTERVAL '7 days'
+          AND (source = 'LIVE_V2' OR
+               (source = 'ERA5' AND
+                MOD(EXTRACT(HOUR FROM observed_at AT TIME ZONE 'UTC')::int, 3) = 0))
+        ORDER BY date_trunc('hour', observed_at AT TIME ZONE 'UTC'),
+                 (source = 'LIVE_V2') DESC, id DESC
+    ), top_k AS (
+        SELECT id, state_vector <-> %s::vector AS distance
+        FROM candidates ORDER BY distance, id LIMIT %s
+    )
+    SELECT tk.id, tk.distance, eo.activity_type, eo.severity,
+           eo.lead_time_min, eo.confirmed_by, eo.id
+    FROM top_k tk LEFT JOIN event_outcomes eo ON eo.snapshot_id = tk.id
+    ORDER BY tk.distance, tk.id, eo.id
+"""
+
+ACTIVITIES = (
+    ("flight", "flights_aep", "Vuelos en la zona"),
+    ("football", "outdoor_events", "Eventos / Fútbol al aire libre"),
+    ("train", "transport_flood", "Transporte / Anegamientos"),
+)
+
+
+def summarize_analogs(rows, tau=2.0):
+    """Report counts, never turn sparse or synthetic labels into odds or ETAs."""
+    if not math.isfinite(tau) or tau <= 0:
+        raise ValueError("tau must be positive and finite")
+    snapshots = set()
+    outcomes = {}
+    for snap, distance, activity, severity, _, origin, event_id in rows:
+        if distance is None or not math.isfinite(distance) or distance < 0:
+            continue
+        # A zero RBF weight is not evidence. Never divide by a sum of weights.
+        z = distance / tau
+        if math.exp(-0.5 * z * z) == 0:
+            continue
+        snapshots.add(snap)
+        if severity not in {"none", "delay", "partial_suspension", "full_suspension"}:
+            continue
+        if origin not in {"observed", "era5_bootstrap", "live_cron_auto"}:
+            continue
+        if origin != "observed" and severity == "none":
+            continue
+        key = (activity, snap)
+        rank = (origin == "observed", event_id)
+        if key not in outcomes or rank > outcomes[key][0]:
+            outcomes[key] = (rank, severity != "none")
+    if not snapshots:
+        return []
+
+    cards = []
+    for activity, card_id, title in ACTIVITIES:
+        records = [outcomes[(activity, snap)] for snap in snapshots if (activity, snap) in outcomes]
+        observed = [hit for (is_real, _), hit in records if is_real]
+        synthetic = sum(hit for (is_real, _), hit in records if not is_real)
+        unknown = len(snapshots) - len(records)
+        source = "observed_analogs" if observed else "bootstrap_rules" if synthetic else "insufficient_data"
+        evidence = [f"Horas similares consultadas: {len(snapshots)}"]
+        if observed:
+            evidence.append(f"Impactos en horas verificadas: {sum(observed)} de {len(observed)}")
+        if synthetic:
+            evidence.append(f"Umbrales superados sin confirmar: {synthetic}")
+        if unknown:
+            evidence.append(f"Sin registro: {unknown}")
+        cards.append({
+            "id": card_id, "activity": title, "source_type": source,
+            "severity": None, "probability_pct": None, "lead_time_min": None,
+            "matched_hits": sum(observed), "observed_count": len(observed),
+            "synthetic_count": synthetic, "unknown_count": unknown,
+            "analog_count": len(snapshots), "evidence": " · ".join(evidence),
+            "label": "Antecedentes" if observed else "Sin confirmar" if synthetic else "Datos insuficientes",
+        })
+    return cards
 
 
 def predict_suspensions_from_analogs(
-    zone_id: str,
-    live_vec: List[float],
-    k_neighbors: int = 20,
-    tau: float = 2.0,
+    zone_id: str, live_vec: List[float], k_neighbors: int = 20,
 ) -> List[Dict[str, Any]]:
-    query = """
-        WITH top_k AS (
-            SELECT
-                ws.id,
-                ws.observed_at,
-                (ws.state_vector <-> %s::vector) AS distance
-            FROM weather_snapshots ws
-            WHERE ws.zone_id = %s
-              AND ws.observed_at < NOW() - INTERVAL '7 days'
-            ORDER BY ws.state_vector <-> %s::vector
-            LIMIT %s
-        )
-        SELECT
-            tk.id,
-            tk.distance,
-            eo.activity_type,
-            eo.severity,
-            eo.lead_time_min
-        FROM top_k tk
-        LEFT JOIN event_outcomes eo ON eo.snapshot_id = tk.id
-        ORDER BY tk.distance ASC;
-    """
-
-    with psycopg.connect(DATABASE_URL) as conn:
+    with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
         register_vector(conn)
         with conn.cursor() as cur:
-            cur.execute(query, (live_vec, zone_id, live_vec, k_neighbors))
-            rows = cur.fetchall()
-
-    if not rows:
-        return []
-
-    # Pesos RBF por snapshot único
-    snap_weights: Dict[int, float] = {}
-    activity_hits: Dict[str, List[tuple[float, int]]] = {
-        "flight": [],
-        "football": [],
-        "train": [],
-    }
-
-    for snap_id, distance, activity_type, severity, lead_time_min in rows:
-        if snap_id not in snap_weights:
-            d = float(distance or 0.0)
-            snap_weights[snap_id] = math.exp(-(d * d) / (2.0 * tau * tau))
-
-        if activity_type in activity_hits and severity in (
-            "delay",
-            "partial_suspension",
-            "full_suspension",
-        ):
-            activity_hits[activity_type].append(
-                (snap_weights[snap_id], int(lead_time_min or 45))
-            )
-
-    total_weight = sum(snap_weights.values()) or 1.0
-
-    meta = [
-        ("flight", "flights_aep", "Vuelos / Aeroparque", "prob. de demoras"),
-        ("football", "outdoor_events", "Eventos / Fútbol al aire libre", "riesgo de suspensión"),
-        ("train", "transport_flood", "Transporte / Anegamientos", "riesgo de cortes"),
-    ]
-
-    results: List[Dict[str, Any]] = []
-    for act_key, card_id, title, label in meta:
-        hits = activity_hits[act_key]
-        hit_weight = sum(w for w, _ in hits)
-        prob_pct = min(98, max(2, int(round((hit_weight / total_weight) * 100))))
-        if hits:
-            lead_time = int(round(sum(w * lt for w, lt in hits) / hit_weight))
-            evidence = f"Basado en {len(hits)} de {len(snap_weights)} eventos similares (ERA5)"
-        else:
-            lead_time = 60
-            evidence = f"0 de {len(snap_weights)} análogos ERA5 registraron impacto"
-
-        results.append({
-            "id": card_id,
-            "activity": title,
-            "severity": _severity_from_prob(prob_pct),
-            "probability_pct": prob_pct,
-            "label": label,
-            "lead_time_min": lead_time,
-            "evidence": evidence,
-        })
-
-    return results
+            cur.execute(ANALOG_SQL, (zone_id, Vector(live_vec), k_neighbors))
+            return summarize_analogs(cur.fetchall())

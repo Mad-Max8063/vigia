@@ -13,9 +13,9 @@ Dashboard **open-source y transparente** de clima en vivo para el **AMBA** (`AMB
 
 ## Qué hace VigIA
 
-1. **Consenso multimodelo en vivo:** consulta simultáneamente **ECMWF**, **GFS** e **ICON** vía Open-Meteo (+ calidad del aire **PM2.5** y pronóstico horario real de las próximas **6 horas**, cruzando medianoche sin recortes). Calcula un índice de confianza según la dispersión entre modelos.
-2. **Estimación de impacto por análogos históricos (`pgvector` + ERA5, experimental):** transforma las variables actuales en un vector ponderado de **16 dimensiones** (`backend/analog_engine.py`) y busca los `k=20` estados históricos más similares (índice **HNSW** + ponderación **RBF**) sobre **96.830+ snapshots horarios de ERA5 (2021–2026)** almacenados en **Neon PostgreSQL**. Las etiquetas iniciales en `event_outcomes` parten de umbrales físicos (*bootstrap* de lluvia/viento) y se van afinando con eventos confirmados.
-3. **Memoria viva automática (Vercel Cron):** todos los días a las **09:00 hs ART** (`0 12 * * *`), `/api/v1/cron/snapshot` guarda el estado real de las 4 zonas (`AMBA_OESTE`, `AEP`, `EZE`, `CABA_NORTE`) en Neon y auto-etiqueta eventos severos en `event_outcomes`.
+1. **Consenso multimodelo en vivo:** consulta simultáneamente **ECMWF**, **GFS** e **ICON** vía Open-Meteo (+ calidad del aire **PM2.5** y pronóstico horario real de las próximas **6 horas**, cruzando medianoche sin recortes). El índice mide el acuerdo actual en lluvia y ráfagas. No estima la probabilidad de acierto.
+2. **Antecedentes de impacto (experimental).** Busca hasta 20 horas comparables con pgvector. Mantiene 16 dimensiones y anula las tres constantes en ERA5 (visibilidad, PM2.5 y CAPE). Usa horas regulares cada tres horas de ERA5 y registros LIVE_V2 anteriores al corte de siete días. Excluye el antiguo LIVE por su escala y ventana de presión incompatibles. El informe separa impactos observados, umbrales sintéticos y horas desconocidas. Si faltan análogos válidos, identifica las reglas meteorológicas actuales.
+3. **Memoria viva automática (Vercel Cron):** todos los días a las **09:00 hs ART** (`0 12 * * *`), `/api/v1/cron/snapshot` guarda el estado real de las 4 zonas (`AMBA_OESTE`, `AEP`, `EZE`, `CABA_NORTE`) en Neon sin crear reportes de impacto.
 4. **Mapa táctico real + Radar + Satélite:**
    - Mapa base oscuro **OpenStreetMap** (sin API keys ni marcas de agua).
    - **Radar en vivo (RainViewer):** frames reales de las últimas 2 horas.
@@ -54,7 +54,7 @@ VigIA/
 │   └── index.py                  # Entrypoint FastAPI para Vercel Functions
 ├── backend/
 │   ├── server.py                 # API FastAPI, caché TTL 2m, /health, /cron/snapshot, /report-outcome
-│   ├── analog_engine.py          # Vectorización 16D + KNN HNSW/RBF sobre Neon pgvector
+│   ├── analog_engine.py          # Vectorización 16D + KNN exacto sobre Neon pgvector
 │   ├── smn_cap.py                # Parser CAP 1.2 / RSS con ray-casting y fallback honesto
 │   ├── osint_feeds.py            # Hooks de rayos y cámaras públicas con caché 2m
 │   ├── backfill_era5.py          # Script histórico para poblar ERA5 (2021–2026)
@@ -87,6 +87,13 @@ VigIA/
 | `GET` | `/api/v1/dashboard?zone=AMBA%20Oeste` | Payload completo (caché TTL 2 min; admite `?refresh=true`). |
 | `GET` | `/api/v1/cron/snapshot` | Guarda snapshot real de las 4 zonas en Neon (protegido si existe `CRON_SECRET`). |
 | `POST` | `/api/v1/report-outcome` | Registra un impacto real en `event_outcomes` (exige header `X-Admin-Key` validado contra `REPORT_ADMIN_KEY`). |
+
+El reporte requiere observed_at con zona horaria (por ejemplo, 2026-12-21T09:15:00-03:00). El servidor asigna la procedencia observed y busca una medición LIVE_V2 de la zona en los 30 minutos previos. Devuelve 404 si falta y 422 para hora futura, hora sin zona o zona desconocida. Con el cron diario, la cobertura queda limitada a esa ventana. Para cada actividad y medición prevalece el último reporte observado, incluso si registra ausencia de impacto. Las etiquetas antiguas sin procedencia verificable se tratan como desconocidas.
+
+En suspension_predictions, source_type identifica observed_analogs, bootstrap_rules, insufficient_data o live_heuristic. probability_pct y lead_time_min son nulos hasta validar la calibración. severity sólo aplica a reglas en vivo. El cambio requiere actualizar frontend y backend juntos.
+
+Para ejecutar las pruebas locales desde la raíz, instalá requirements.txt y corré python -m unittest discover -s tests -v.
+
 
 ---
 

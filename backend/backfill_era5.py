@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import psycopg
 from dotenv import load_dotenv
+from pgvector import Vector
 from pgvector.psycopg import register_vector
 
 load_dotenv()  # Carga automáticamente el .env de la raíz del proyecto
@@ -63,9 +64,9 @@ FEATURE_WEIGHTS: Dict[str, float] = {
     "rain_1h_mm": 1.8,
     "rain_24h_mm": 1.5,
     "rain_72h_mm": 1.8,
-    "cape_jkg": 1.2,
-    "pm25": 1.0,
-    "visibility_m": 1.6,
+    "cape_jkg": 0.0,
+    "pm25": 0.0,
+    "visibility_m": 0.0,
     "doy_sin": 0.5,
     "doy_cos": 0.5,
 }
@@ -98,7 +99,7 @@ def fetch_era5_history(lat: float, lon: float, start: str, end: str) -> pd.DataF
 
     hourly = data["hourly"]
     df = pd.DataFrame({
-        "observed_at": pd.to_datetime(hourly["time"]),
+        "observed_at": pd.to_datetime(hourly["time"]).tz_localize("America/Argentina/Buenos_Aires"),
         "temp_c": hourly["temperature_2m"],
         "humidity_pct": hourly["relative_humidity_2m"],
         "pressure_hpa": hourly["surface_pressure"],
@@ -149,7 +150,7 @@ def compute_and_save_scaler(df: pd.DataFrame, zone_id: str) -> Dict[str, Any]:
         "feature_cols": FEATURE_COLS,
         "means": means,
         "stds": stds,
-        "weights": FEATURE_WEIGHTS,
+        "weights": {k: w if df[k].nunique() > 1 else 0.0 for k, w in FEATURE_WEIGHTS.items()},
     }
     SCALER_PATH.write_text(json.dumps(scaler_all, indent=2), encoding="utf-8")
     return scaler_all[zone_id]
@@ -168,14 +169,8 @@ def build_vectors(df: pd.DataFrame, scaler: Dict[str, Any]) -> np.ndarray:
 
 def insert_zone_data(conn: psycopg.Connection, zone_id: str, df: pd.DataFrame, vectors: np.ndarray) -> None:
     """Inserta snapshots y genera etiquetas bootstrap en event_outcomes para eventos severos."""
-    # Filtramos para guardar todas las horas con lluvia/viento relevante o cada 3 horas si estuvo tranquilo
-    # (ahorra espacio en DB y mantiene los extremos)
-    mask_keep = (
-        (df["rain_1h_mm"] >= 0.5)
-        | (df["wind_gust_kmh"] >= 40)
-        | (df["pressure_delta_3h"] <= -2.0)
-        | (df["observed_at"].dt.hour % 3 == 0)
-    )
+    # Muestra regular de tres horas tanto en calma como en tormentas.
+    mask_keep = df["observed_at"].dt.hour % 3 == 0
     df_save = df[mask_keep].reset_index(drop=True)
     vec_save = vectors[mask_keep.to_numpy()]
 
@@ -201,7 +196,7 @@ def insert_zone_data(conn: psycopg.Connection, zone_id: str, df: pd.DataFrame, v
     bootstrap_events = []
     with conn.cursor() as cur:
         for i, row in df_save.iterrows():
-            vec_list = vec_save[i].tolist()
+            vector = Vector(vec_save[i].tolist())
             cur.execute(insert_sql, (
                 zone_id,
                 row["observed_at"].to_pydatetime(),
@@ -219,17 +214,17 @@ def insert_zone_data(conn: psycopg.Connection, zone_id: str, df: pd.DataFrame, v
                 float(row["pm25"]),
                 float(row["visibility_m"]),
                 int(row["day_of_year"]),
-                vec_list,
+                vector,
             ))
             snap_id = cur.fetchone()[0]
 
             # Bootstrap automático de impactos por umbrales físicos (para evitar arranque en frío)
             if row["wind_gust_kmh"] >= 60:
-                bootstrap_events.append((snap_id, "flight", "delay", 30, "Bootstrap ERA5: ráfagas >= 60 km/h"))
+                bootstrap_events.append((snap_id, "flight", "delay", None, "Bootstrap ERA5: ráfagas >= 60 km/h"))
             if row["rain_1h_mm"] >= 15 or row["wind_gust_kmh"] >= 65:
-                bootstrap_events.append((snap_id, "football", "full_suspension", 15, "Bootstrap ERA5: lluvia intensa o ráfagas severas"))
+                bootstrap_events.append((snap_id, "football", "full_suspension", None, "Bootstrap ERA5: lluvia intensa o ráfagas severas"))
             if row["rain_72h_mm"] >= 80 and row["rain_1h_mm"] >= 5:
-                bootstrap_events.append((snap_id, "train", "partial_suspension", 45, "Bootstrap ERA5: suelo saturado (72h) + lluvia activa"))
+                bootstrap_events.append((snap_id, "train", "partial_suspension", None, "Bootstrap ERA5: suelo saturado (72h) + lluvia activa"))
 
         if bootstrap_events:
             cur.executemany(

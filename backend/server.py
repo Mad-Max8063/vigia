@@ -8,7 +8,8 @@ import httpx
 import psycopg
 from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
+from pgvector import Vector
 
 from backend.ai_analyst import generate_tactical_analysis
 from backend.analog_engine import DATABASE_URL, build_live_vector, predict_suspensions_from_analogs
@@ -147,13 +148,26 @@ def deg_to_cardinal(deg: float) -> str:
     return dirs[int((deg + 22.5) // 45) % 8]
 
 
+def pressure_window(times, pressures, now):
+    """Open-Meteo returns local timestamps. Only accept four consecutive samples."""
+    hour = now.replace(tzinfo=None, minute=0, second=0, microsecond=0)
+    expected = [(hour - timedelta(hours=h)).isoformat(timespec="minutes") for h in range(3, -1, -1)]
+    if expected[-1] not in times:
+        return 0, [], None
+    end = times.index(expected[-1]) + 1
+    values = pressures[max(0, end - 4):end]
+    if times[max(0, end - 4):end] != expected or len(values) != 4 or None in values:
+        return end, [], None
+    return end, values, round(values[-1] - values[0], 1)
+
+
 class ReportOutcomeRequest(BaseModel):
-    zone: str = Field(..., description="Zona (ej. AMBA Oeste, AEP, EZE, CABA Norte)")
+    zone: str
     activity_type: str = Field(..., pattern="^(flight|football|train)$")
     severity: str = Field(..., pattern="^(none|delay|partial_suspension|full_suspension)$")
-    lead_time_min: int = Field(default=30, ge=0, le=360)
+    observed_at: AwareDatetime
+    lead_time_min: int | None = Field(default=None, ge=0, le=360)
     notes: str = Field(default="", max_length=280)
-    confirmed_by: str = Field(default="community_report", max_length=64)
 
 
 @app.post("/api/v1/report-outcome")
@@ -170,24 +184,29 @@ async def report_outcome(
     if not x_admin_key or not hmac.compare_digest(x_admin_key, expected_key):
         raise HTTPException(status_code=401, detail="No autorizado.")
 
-    zone_id, _ = resolve_zone(payload.zone)
+    zone_id, info = resolve_zone(payload.zone)
+    if payload.zone.lower() not in (zone_id.lower(), info["name"].lower()):
+        raise HTTPException(422, "Zona desconocida.")
+    if payload.observed_at > datetime.now(timezone.utc):
+        raise HTTPException(422, "La observación no puede ser futura.")
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT id FROM weather_snapshots
-                    WHERE zone_id = %s
-                    ORDER BY observed_at DESC
-                    LIMIT 1;
+                    WHERE zone_id = %s AND source = 'LIVE_V2'
+                      AND observed_at BETWEEN %s - INTERVAL '30 minutes' AND %s
+                    ORDER BY observed_at DESC, id DESC
+                    LIMIT 1 FOR UPDATE;
                     """,
-                    (zone_id,),
+                    (zone_id, payload.observed_at, payload.observed_at),
                 )
                 row = cur.fetchone()
                 if not row:
                     raise HTTPException(
                         status_code=404,
-                        detail=f"No hay snapshots registrados para la zona {zone_id}.",
+                        detail=f"Sin medición compatible en los 30 minutos previos en {zone_id}.",
                     )
                 snap_id = int(row[0])
                 cur.execute(
@@ -203,7 +222,7 @@ async def report_outcome(
                         payload.severity,
                         payload.lead_time_min,
                         payload.notes.strip() or None,
-                        payload.confirmed_by.strip() or "community_report",
+                        "observed",
                     ),
                 )
                 event_id = int(cur.fetchone()[0])
@@ -216,7 +235,7 @@ async def report_outcome(
             detail=f"Base de datos no disponible para registrar reporte: {exc}",
         )
 
-    # Invalidar caché de la zona para reflejar el nuevo evento en próximas consultas
+    # Los reportes se incorporan como antecedentes después de siete días.
     _DASHBOARD_CACHE.pop(zone_id, None)
     return {
         "status": "ok",
@@ -244,7 +263,6 @@ async def cron_save_live_snapshots(
 
     art_now = datetime.now(timezone(timedelta(hours=-3)))
     saved_zones: List[str] = []
-    auto_events = 0
 
     async with httpx.AsyncClient() as client:
         with psycopg.connect(DATABASE_URL, connect_timeout=8) as conn:
@@ -262,21 +280,11 @@ async def cron_save_live_snapshots(
                     hourly_precip = ec_hourly.get("precipitation", [])
                     pressures = ec_hourly.get("surface_pressure", [])
 
-                    now_naive = art_now.replace(tzinfo=None)
-                    now_idx = len(hourly_times) - 1 if hourly_times else 0
-                    for i, t_str in enumerate(hourly_times):
-                        try:
-                            if datetime.fromisoformat(t_str) >= now_naive:
-                                now_idx = i
-                                break
-                        except ValueError:
-                            continue
-
-                    past_end = max(1, now_idx + 1) if hourly_times else len(hourly_precip)
+                    past_end, _, pressure_delta = pressure_window(hourly_times, pressures, art_now)
+                    if pressure_delta is None:
+                        continue
                     rain_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
                     rain_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
-                    recent_p = [float(p) for p in pressures[max(0, past_end - 5):past_end] if p is not None]
-                    pressure_delta = round(recent_p[-1] - recent_p[0], 1) if len(recent_p) >= 2 else 0.0
 
                     temp_c = float(cur_ec.get("temperature_2m", 20.0))
                     humidity_pct = float(cur_ec.get("relative_humidity_2m", 60.0))
@@ -317,13 +325,12 @@ async def cron_save_live_snapshots(
                             lightning_count_30km, cape_jkg, pm25, pm10, visibility_m,
                             day_of_year, state_vector
                         ) VALUES (
-                            %s, %s, 'LIVE', %s, %s,
+                            %s, %s, 'LIVE_V2', %s, %s,
                             %s, %s, %s, %s,
                             %s, %s, %s, %s,
                             0, 0.0, %s, NULL, %s,
                             %s, %s
                         )
-                        RETURNING id;
                         """,
                         (
                             zone_id,
@@ -341,48 +348,16 @@ async def cron_save_live_snapshots(
                             pm25,
                             vis_m,
                             art_now.timetuple().tm_yday,
-                            vec,
+                            Vector(vec),
                         ),
                     )
-                    snap_id = int(cur.fetchone()[0])
                     saved_zones.append(zone_id)
-
-                    if wind_gust >= 60:
-                        cur.execute(
-                            """
-                            INSERT INTO event_outcomes (
-                                snapshot_id, activity_type, severity, lead_time_min, notes, confirmed_by
-                            ) VALUES (%s, 'flight', 'delay', 30, %s, 'live_cron_auto')
-                            """,
-                            (snap_id, f"Auto LIVE: ráfagas {round(wind_gust)} km/h"),
-                        )
-                        auto_events += 1
-                    if rain_1h >= 15 or wind_gust >= 65:
-                        cur.execute(
-                            """
-                            INSERT INTO event_outcomes (
-                                snapshot_id, activity_type, severity, lead_time_min, notes, confirmed_by
-                            ) VALUES (%s, 'football', 'full_suspension', 15, %s, 'live_cron_auto')
-                            """,
-                            (snap_id, f"Auto LIVE: lluvia {rain_1h} mm/h o ráfagas {round(wind_gust)} km/h"),
-                        )
-                        auto_events += 1
-                    if rain_72h >= 80 and rain_1h >= 5:
-                        cur.execute(
-                            """
-                            INSERT INTO event_outcomes (
-                                snapshot_id, activity_type, severity, lead_time_min, notes, confirmed_by
-                            ) VALUES (%s, 'train', 'partial_suspension', 45, %s, 'live_cron_auto')
-                            """,
-                            (snap_id, f"Auto LIVE: suelo saturado 72h ({round(rain_72h, 1)} mm) + lluvia activa"),
-                        )
-                        auto_events += 1
             conn.commit()
 
     return {
         "status": "ok",
         "saved_zones": saved_zones,
-        "auto_events": auto_events,
+        "auto_events": 0,
         "observed_at": art_now.isoformat(),
     }
 
@@ -449,7 +424,9 @@ async def get_dashboard(
 
     for name, payload in models_raw:
         cur = payload.get("current", {})
-        rain = round(float(cur.get("precipitation", 0.0)), 1)
+        if cur.get("precipitation") is None or cur.get("wind_gusts_10m") is None:
+            raise HTTPException(502, f"Faltan datos actuales de {name}.")
+        rain = round(float(cur["precipitation"]), 1)
         gust = round(float(cur.get("wind_gusts_10m", 0.0)), 0)
         rains.append(rain)
         gusts.append(gust)
@@ -466,8 +443,12 @@ async def get_dashboard(
     confidence = max(40, min(98, int(100 - (rain_spread * 3 + gust_spread * 0.8))))
 
     for m in models_out:
-        diff = abs(m["rain_mmh"] - (sum(rains) / len(rains)))
-        m["agreement"] = "high" if diff < 3 else "medium" if diff < 8 else "low"
+        rain_diff = abs(m["rain_mmh"] - sum(rains) / len(rains))
+        gust_diff = abs(m["gusts_kmh"] - sum(gusts) / len(gusts))
+        m["agreement"] = (
+            "high" if rain_diff < 3 and gust_diff < 10
+            else "medium" if rain_diff < 8 and gust_diff < 20 else "low"
+        )
 
     # Variables críticas desde ECMWF (referencia principal)
     ec_hourly = ecmwf.get("hourly", {})
@@ -479,29 +460,12 @@ async def get_dashboard(
     hourly_codes = ec_hourly.get("weather_code", [])
 
     art_now = datetime.now(timezone(timedelta(hours=-3)))
-    hour_floor = art_now.replace(tzinfo=None, minute=0, second=0, microsecond=0)
-    now_idx = len(hourly_times) - 6 if len(hourly_times) >= 6 else len(hourly_times)
-    if hourly_times:
-        for i, t_str in enumerate(hourly_times):
-            try:
-                if datetime.fromisoformat(t_str) >= hour_floor:
-                    now_idx = i
-                    break
-            except ValueError:
-                continue
-
-    # Acumulados reales hasta la hora actual (sin mezclar horas futuras)
-    past_end = max(1, now_idx + 1) if hourly_times else len(hourly_precip)
+    past_end, recent_pressures, pressure_delta = pressure_window(hourly_times, pressures, art_now)
+    if not past_end:
+        raise HTTPException(502, "Falta la hora actual en el pronóstico.")
+    now_idx = past_end - 1
     precip_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
     precip_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
-    recent_pressures = (
-        [round(p, 1) for p in pressures[max(0, past_end - 5):past_end] if p is not None]
-        if len(pressures) >= 5
-        else [1012.0, 1011.5, 1011.0, 1010.5, 1010.0]
-    )
-    if len(recent_pressures) < 2:
-        recent_pressures = [1012.0, 1011.5, 1011.0, 1010.5, 1010.0]
-    pressure_delta = round(recent_pressures[-1] - recent_pressures[0], 1)
 
     forecast_next_6h: List[Dict[str, Any]] = []
     if hourly_times:
@@ -564,15 +528,13 @@ async def get_dashboard(
     live_precip_active = metar_raining or (cur_wmo_code is not None and cur_wmo_code >= 51) or max(rains) > 0.2
     live_storm_active = metar_storm or nc_has_storm
 
-    art_now = datetime.now(timezone(timedelta(hours=-3)))
-
     # Predicción por análogos históricos ERA5 en pgvector (antes de Gemini para cruzarla en el análisis)
     suspension_predictions: List[Dict[str, Any]] = []
     live_vec = build_live_vector(
         zone_id=zone_id,
         temp_c=float(cur_ec.get("temperature_2m", 20.0)),
         humidity_pct=float(cur_ec.get("relative_humidity_2m", 60.0)),
-        pressure_hpa=float(cur_ec.get("surface_pressure", recent_pressures[-1])),
+        pressure_hpa=float(cur_ec.get("surface_pressure", recent_pressures[-1] if recent_pressures else 1012.0)),
         pressure_delta_3h=pressure_delta,
         wind_speed_kmh=float(cur_ec.get("wind_speed_10m", 10.0)),
         wind_gust_kmh=float(gust_val),
@@ -589,35 +551,38 @@ async def get_dashboard(
         try:
             suspension_predictions = predict_suspensions_from_analogs(zone_id, live_vec)
         except Exception as exc:
-            print(f"[analog_engine] Error consultando pgvector, usando heurística: {exc}")
+            print(f"[analog_engine] Usando reglas meteorológicas ({type(exc).__name__})")
 
     if not suspension_predictions:
         suspension_predictions = [
             {
                 "id": "flights_aep",
-                "activity": "Vuelos / Aeroparque",
+                "activity": "Vuelos en la zona",
                 "severity": "red" if gust_val > 75 else "orange" if gust_val > 55 else "yellow" if gust_val > 35 else "green",
-                "probability_pct": min(95, max(5, int(gust_val * 0.9))),
-                "label": "prob. de demoras",
-                "lead_time_min": 45,
-                "evidence": "Heurística inicial (fallback sin respuesta de pgvector ERA5)",
+                "source_type": "live_heuristic",
+                "probability_pct": None,
+                "label": "Ráfagas",
+                "lead_time_min": None,
+                "evidence": f"Ráfagas de hasta {gust_val} km/h",
             },
             {
                 "id": "outdoor_events",
                 "activity": "Eventos / Fútbol al aire libre",
                 "severity": "red" if max(rains) > 20 else "orange" if max(rains) > 8 else "green",
-                "probability_pct": min(95, max(5, int(max(rains) * 3.5))),
-                "label": "riesgo de suspensión",
-                "lead_time_min": 30,
-                "evidence": "Basado en tasa de precipitación multi-modelo",
+                "source_type": "live_heuristic",
+                "probability_pct": None,
+                "label": "Lluvia actual",
+                "lead_time_min": None,
+                "evidence": f"Lluvia máxima entre modelos de {max(rains)} mm/h",
             },
             {
                 "id": "transport_flood",
                 "activity": "Transporte / Anegamientos",
                 "severity": "orange" if precip_72h > 80 else "yellow" if precip_72h > 40 else "green",
-                "probability_pct": min(90, max(5, int(precip_72h * 0.7))),
-                "label": "riesgo de cortes",
-                "lead_time_min": 60,
+                "source_type": "live_heuristic",
+                "probability_pct": None,
+                "label": "Acumulado",
+                "lead_time_min": None,
                 "evidence": f"Lluvia acumulada 72h: {round(precip_72h, 1)} mm",
             },
         ]
@@ -667,10 +632,10 @@ async def get_dashboard(
                 "visibility_km": vis_km,
                 "status": air_status,
             },
-            "era5_analogs": [
+            "impact_evidence": [
                 {
                     "activity": p["activity"],
-                    "prob_pct": p["probability_pct"],
+                    "source_type": p["source_type"],
                     "severity": p["severity"],
                     "evidence": p["evidence"],
                 }
@@ -753,14 +718,14 @@ async def get_dashboard(
         "suspension_predictions": suspension_predictions,
         "multi_model_consensus": {
             "confidence_pct": confidence,
-            "summary": "Alta coincidencia" if confidence >= 75 else "Dispersión moderada entre modelos",
+            "summary": "Alta coincidencia" if confidence >= 75 else "Diferencias entre modelos",
             "models": models_out,
         },
         "critical_variables": {
             "pressure_delta_3h": {
                 "value": pressure_delta,
                 "unit": "hPa",
-                "trend": "down" if pressure_delta < -0.5 else "up" if pressure_delta > 0.5 else "steady",
+                "trend": "unknown" if pressure_delta is None else "down" if pressure_delta < -0.5 else "up" if pressure_delta > 0.5 else "steady",
                 "series": recent_pressures,
             },
             "rain_accum_72h": {

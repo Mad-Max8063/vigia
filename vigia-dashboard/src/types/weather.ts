@@ -61,10 +61,11 @@ export interface MapLayers {
 export interface SuspensionPrediction {
   id: string;
   activity: string;
-  severity: AlertLevel;
-  probability_pct: number;
+  source_type: 'observed_analogs' | 'bootstrap_rules' | 'insufficient_data' | 'live_heuristic';
+  severity: AlertLevel | null;
+  probability_pct: null;
   label: string;
-  lead_time_min: number;
+  lead_time_min: null;
   evidence: string;
 }
 
@@ -83,9 +84,9 @@ export interface MultiModelConsensus {
 
 export interface CriticalVariables {
   pressure_delta_3h: {
-    value: number;
+    value: number | null;
     unit: string;
-    trend: 'up' | 'down' | 'stable' | 'steady';
+    trend: 'up' | 'down' | 'stable' | 'steady' | 'unknown';
     series: number[];
   };
   rain_accum_72h: {

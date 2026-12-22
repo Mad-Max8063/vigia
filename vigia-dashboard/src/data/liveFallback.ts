@@ -3,7 +3,7 @@ import type {
   WeatherDashboardData,
   ZoneName,
 } from '../types/weather';
-import { WEATHER_SNAPSHOT, ZONE_COORDINATES } from './weatherSnapshot';
+import { ZONE_COORDINATES } from './weatherSnapshot';
 
 interface OpenMeteoForecast {
   current?: {
@@ -142,7 +142,7 @@ export async function fetchLiveOpenMeteo(
   signal?: AbortSignal
 ): Promise<WeatherDashboardData> {
   const [lat, lon] =
-    ZONE_COORDINATES[zoneName] ?? WEATHER_SNAPSHOT.zone.center;
+    ZONE_COORDINATES[zoneName];
 
   const [ecmwf, gfs, icon, air, nowcast] = await Promise.all([
     fetchModel(lat, lon, 'ecmwf_ifs025', signal),
@@ -161,7 +161,10 @@ export async function fetchLiveOpenMeteo(
   const rains: number[] = [];
   const gusts: number[] = [];
   const modelsOut = rawModels.map(([name, payload]) => {
-    const rain = Math.round((payload.current?.precipitation ?? 0) * 10) / 10;
+    if (payload.current?.precipitation == null || payload.current.wind_gusts_10m == null) {
+      throw new Error('Datos actuales incompletos');
+    }
+    const rain = Math.round(payload.current.precipitation * 10) / 10;
     const gust = Math.round(payload.current?.wind_gusts_10m ?? 0);
     rains.push(rain);
     gusts.push(gust);
@@ -176,6 +179,7 @@ export async function fetchLiveOpenMeteo(
   const rainSpread = Math.max(...rains) - Math.min(...rains);
   const gustSpread = Math.max(...gusts) - Math.min(...gusts);
   const avgRain = rains.reduce((a, b) => a + b, 0) / rains.length;
+  const avgGust = gusts.reduce((a, b) => a + b, 0) / gusts.length;
   const confidence = Math.max(
     40,
     Math.min(98, Math.floor(100 - (rainSpread * 3 + gustSpread * 0.8)))
@@ -183,7 +187,9 @@ export async function fetchLiveOpenMeteo(
 
   for (const model of modelsOut) {
     const diff = Math.abs(model.rain_mmh - avgRain);
-    model.agreement = diff < 3 ? 'high' : diff < 8 ? 'medium' : 'low';
+    const windDiff = Math.abs(model.gusts_kmh - avgGust);
+    model.agreement = diff < 3 && windDiff < 10 ? 'high'
+      : diff < 8 && windDiff < 20 ? 'medium' : 'low';
   }
 
   const times = ecmwf.hourly?.time ?? [];
@@ -192,24 +198,22 @@ export async function fetchLiveOpenMeteo(
   const gustArr = ecmwf.hourly?.wind_gusts_10m ?? [];
   const pressArr = ecmwf.hourly?.surface_pressure ?? [];
   const codeArr = ecmwf.hourly?.weather_code ?? [];
-  const hourFloorDate = new Date();
-  hourFloorDate.setMinutes(0, 0, 0);
-  const hourFloorMs = hourFloorDate.getTime();
-  let startIdx = times.findIndex((t) => new Date(t).getTime() >= hourFloorMs);
-  if (startIdx < 0) startIdx = Math.max(0, times.length - 6);
-  const pastEnd = Math.max(1, startIdx + 1);
-
-  const recentPressuresRaw = pressArr
-    .slice(Math.max(0, pastEnd - 5), pastEnd)
-    .filter((v): v is number => typeof v === 'number');
-  const recentPressures =
-    recentPressuresRaw.length >= 2
-      ? recentPressuresRaw.map((p) => Math.round(p * 10) / 10)
-      : [1012, 1011.5, 1011, 1010.5, 1010];
-  const pressureDelta =
-    Math.round(
-      (recentPressures[recentPressures.length - 1] - recentPressures[0]) * 10
-    ) / 10;
+  // Timestamps are local to Buenos Aires, regardless of the viewer's timezone.
+  const hour = Math.floor(Date.now() / 3600000) * 3600000;
+  const startIdx = times.findIndex((t) => Date.parse(t + '-03:00') === hour);
+  if (startIdx < 0) throw new Error('Falta la hora actual');
+  const pastEnd = startIdx + 1;
+  const recentPressures: number[] = [];
+  for (let offset = 3; offset >= 0; offset--) {
+    const idx = startIdx - offset;
+    const v = pressArr[idx];
+    if (typeof v === 'number' && Date.parse(times[idx] + '-03:00') === hour - offset * 3600000) {
+      recentPressures.push(v);
+    }
+  }
+  if (recentPressures.length !== 4) recentPressures.length = 0;
+  const pressureDelta = recentPressures.length
+    ? Math.round((recentPressures[3] - recentPressures[0]) * 10) / 10 : null;
 
   const precip72h =
     Math.round(
@@ -292,17 +296,14 @@ export async function fetchLiveOpenMeteo(
     zone: {
       id: zoneIdFromName(zoneName),
       name: zoneName,
-      available_zones: WEATHER_SNAPSHOT.zone.available_zones,
+      available_zones: Object.keys(ZONE_COORDINATES) as ZoneName[],
       center: [lat, lon],
       last_updated_relative: 'en vivo',
       observed_at: new Date().toISOString(),
     },
     smn_cap_alert: {
       level: alertLevel,
-      label:
-        alertLevel === 'yellow'
-          ? 'ALERTA AMARILLA (MOD)'
-          : 'SMN NO VERIFICADO',
+      label: 'SMN NO VERIFICADO',
       title: 'Verificar smn.gob.ar/alertas',
       valid_until: 'En vivo',
       summary:
@@ -350,7 +351,7 @@ export async function fetchLiveOpenMeteo(
     suspension_predictions: [
       {
         id: 'flights_aep',
-        activity: 'Vuelos / Aeroparque',
+        activity: 'Vuelos en la zona',
         severity:
           gustVal > 75
             ? 'red'
@@ -359,27 +360,30 @@ export async function fetchLiveOpenMeteo(
               : gustVal > 35
                 ? 'yellow'
                 : 'green',
-        probability_pct: Math.min(95, Math.max(5, Math.round(gustVal * 0.9))),
-        label: 'prob. de demoras',
-        lead_time_min: 45,
+        source_type: 'live_heuristic',
+        probability_pct: null,
+        label: 'Ráfagas',
+        lead_time_min: null,
         evidence: 'Estimación en vivo multi-modelo (Open-Meteo)',
       },
       {
         id: 'outdoor_events',
         activity: 'Eventos / Fútbol al aire libre',
         severity: maxRain > 20 ? 'red' : maxRain > 8 ? 'orange' : 'green',
-        probability_pct: Math.min(95, Math.max(5, Math.round(maxRain * 3.5))),
-        label: 'riesgo de suspensión',
-        lead_time_min: 30,
+        source_type: 'live_heuristic',
+        probability_pct: null,
+        label: 'Lluvia actual',
+        lead_time_min: null,
         evidence: 'Basado en tasa de precipitación actual',
       },
       {
         id: 'transport_flood',
         activity: 'Transporte / Anegamientos',
         severity: precip72h > 80 ? 'orange' : precip72h > 40 ? 'yellow' : 'green',
-        probability_pct: Math.min(90, Math.max(5, Math.round(precip72h * 0.7))),
-        label: 'riesgo de cortes',
-        lead_time_min: 60,
+        source_type: 'live_heuristic',
+        probability_pct: null,
+        label: 'Acumulado',
+        lead_time_min: null,
         evidence: `Lluvia acumulada 72h: ${precip72h} mm`,
       },
     ],
@@ -388,7 +392,7 @@ export async function fetchLiveOpenMeteo(
       summary:
         confidence >= 75
           ? 'Alta coincidencia'
-          : 'Dispersión moderada entre modelos',
+          : 'Diferencias entre modelos',
       models: modelsOut,
     },
     critical_variables: {
@@ -396,7 +400,7 @@ export async function fetchLiveOpenMeteo(
         value: pressureDelta,
         unit: 'hPa',
         trend:
-          pressureDelta < -0.5
+          pressureDelta === null ? 'unknown' : pressureDelta < -0.5
             ? 'down'
             : pressureDelta > 0.5
               ? 'up'

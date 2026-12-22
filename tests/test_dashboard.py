@@ -1,0 +1,98 @@
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch, AsyncMock
+
+from fastapi.testclient import TestClient
+
+from backend import server
+from backend.analog_engine import build_live_vector, summarize_analogs
+
+
+def fixture():
+    now = datetime.now(timezone(timedelta(hours=-3))).replace(minute=0, second=0, microsecond=0)
+    times = [(now + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(-72, 6)]
+    return {"current": {"temperature_2m": 22, "relative_humidity_2m": 78,
+                        "wind_gusts_10m": 85, "precipitation": 0},
+            "hourly": {"time": times, "surface_pressure": [1012] * 69 + [1010, 1009, 1008, 1007] + [995] * 5,
+                       "precipitation": [1] * 73 + [100] * 5}}
+
+
+class Dashboard(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(server.app)
+        server._DASHBOARD_CACHE.clear()
+        self.addCleanup(server._DASHBOARD_CACHE.clear)
+        self.enterContext(patch.dict(os.environ, REPORT_ADMIN_KEY="local-test", CRON_SECRET="local-test"))
+        self.model = fixture()
+        self.predict = self.enterContext(patch.object(server, "predict_suspensions_from_analogs"))
+        self.predict.return_value = summarize_analogs([
+            (1, 1, "flight", "delay", 10, "observed", 1),
+            (2, 1, "football", "full_suspension", 15, "era5_bootstrap", 2)])
+        async def weather(client, lat, lon, model):
+            gust = {"gfs_seamless": 25, "icon_seamless": 55}.get(model, 85)
+            return {**self.model, "current": {**self.model["current"], "wind_gusts_10m": gust}}
+        self.enterContext(patch.object(server, "fetch_open_meteo_model", weather))
+        for name, value in {
+            "fetch_air_quality": {"current": {"pm2_5": 28}}, "fetch_open_meteo_nowcast": {},
+            "get_metar_for_zone": None, "generate_tactical_analysis": None,
+            "get_alert_for_coord": {"level": "green", "source": "fallback", "label": "SMN NO VERIFICADO",
+                                    "title": "Verificar", "summary": "Sin verificar", "valid_until": ""},
+            "get_osint_layers": {"lightning_30km": 0, "cameras": []},
+        }.items():
+            self.enterContext(patch.object(server, name, AsyncMock(return_value=value)))
+
+    def dashboard(self, zone="AEP"):
+        res = self.client.get("/api/v1/dashboard", params={"zone": zone, "refresh": "true"})
+        self.assertEqual(res.status_code, 200, res.text)
+        return res.json()
+
+    def test_all_zones(self):
+        for zone in server.ZONES:
+            data = self.dashboard(zone)
+            self.assertEqual(data["zone"]["id"], zone)
+            self.assertEqual(data["critical_variables"]["pressure_delta_3h"]["value"], -3)
+            self.assertEqual(data["critical_variables"]["rain_accum_72h"]["value"], 72)
+            self.assertEqual(len(data["forecast_next_6h"]), 6)
+            consensus = data["multi_model_consensus"]
+            self.assertEqual(consensus["confidence_pct"], 52)
+            self.assertEqual([m["agreement"] for m in consensus["models"]], ["low", "low", "high"])
+            self.assertEqual([p["source_type"] for p in data["suspension_predictions"]],
+                             ["observed_analogs", "bootstrap_rules", "insufficient_data"])
+
+    def test_degraded(self):
+        self.predict.side_effect = RuntimeError("offline test")
+        for item in self.dashboard()["suspension_predictions"]:
+            self.assertEqual(item["source_type"], "live_heuristic")
+            self.assertIsNone(item["lead_time_min"])
+            self.assertIsNone(item["probability_pct"])
+
+    def test_gap(self):
+        self.model["hourly"]["surface_pressure"][71] = None
+        data = self.dashboard()
+        self.assertIsNone(data["critical_variables"]["pressure_delta_3h"]["value"])
+        self.predict.assert_not_called()
+
+    def test_vectors(self):
+        for zone in server.ZONES:
+            def vector(pm, visibility):
+                return build_live_vector(zone, 22, 60, 1012, -2, 10, 65, 270, 2, 4, 40,
+                                         0, pm, visibility, datetime(2026, 8, 1))
+            self.assertEqual(len(vector(12, 10000)), 16)
+            self.assertEqual(vector(12, 10000), vector(99, 800))
+
+    def test_report_guardrails(self):
+        headers = {"X-Admin-Key": "local-test"}
+        payload = {"zone": "AEP", "activity_type": "flight", "severity": "delay"}
+        url = "/api/v1/report-outcome"
+        with patch.object(server.psycopg, "connect") as connect:
+            for date in (None, "2025-01-01T12:00", "2099-01-01T12:00Z"):
+                payload["observed_at"] = date
+                self.assertEqual(self.client.post(url, headers=headers, json=payload).status_code, 422)
+            payload["observed_at"] = "2025-01-01T12:00Z"
+            self.assertEqual(self.client.post(url, json=payload).status_code, 401)
+            connect.assert_not_called()
+            cur = connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+            cur.fetchone.return_value = None
+            self.assertEqual(self.client.post(url, headers=headers, json=payload).status_code, 404)
+            self.assertEqual(cur.execute.call_count, 1)

@@ -66,9 +66,9 @@
       "rain_1h_mm": 1.8,
       "rain_24h_mm": 1.5,
       "rain_72h_mm": 1.8,
-      "cape_jkg": 1.2,
-      "pm25": 1.0,
-      "visibility_m": 1.6,
+      "cape_jkg": 0.0,
+      "pm25": 0.0,
+      "visibility_m": 0.0,
       "doy_sin": 0.5,
       "doy_cos": 0.5
     }
@@ -140,9 +140,9 @@
       "rain_1h_mm": 1.8,
       "rain_24h_mm": 1.5,
       "rain_72h_mm": 1.8,
-      "cape_jkg": 1.2,
-      "pm25": 1.0,
-      "visibility_m": 1.6,
+      "cape_jkg": 0.0,
+      "pm25": 0.0,
+      "visibility_m": 0.0,
       "doy_sin": 0.5,
       "doy_cos": 0.5
     }
@@ -214,9 +214,9 @@
       "rain_1h_mm": 1.8,
       "rain_24h_mm": 1.5,
       "rain_72h_mm": 1.8,
-      "cape_jkg": 1.2,
-      "pm25": 1.0,
-      "visibility_m": 1.6,
+      "cape_jkg": 0.0,
+      "pm25": 0.0,
+      "visibility_m": 0.0,
       "doy_sin": 0.5,
       "doy_cos": 0.5
     }
@@ -288,9 +288,9 @@
       "rain_1h_mm": 1.8,
       "rain_24h_mm": 1.5,
       "rain_72h_mm": 1.8,
-      "cape_jkg": 1.2,
-      "pm25": 1.0,
-      "visibility_m": 1.6,
+      "cape_jkg": 0.0,
+      "pm25": 0.0,
+      "visibility_m": 0.0,
       "doy_sin": 0.5,
       "doy_cos": 0.5
     }

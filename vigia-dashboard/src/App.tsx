@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TacticalMap } from './components/TacticalMap';
 import { fetchLiveOpenMeteo } from './data/liveFallback';
-import { WEATHER_SNAPSHOT, ZONE_COORDINATES } from './data/weatherSnapshot';
 import type {
   AgreementLevel,
   AlertLevel,
@@ -87,7 +86,7 @@ function PressureSparkline({
   trend,
 }: {
   series: number[];
-  trend: 'up' | 'down' | 'stable' | 'steady';
+  trend: 'up' | 'down' | 'stable' | 'steady' | 'unknown';
 }) {
   if (series.length < 2) return null;
   const min = Math.min(...series);
@@ -157,10 +156,10 @@ const FOCUS_REFRESH_THRESHOLD_MS = 60 * 1000; // refresca al volver a la pestañ
 
 export function App() {
   const [selectedZone, setSelectedZone] = useState<ZoneName>(
-    WEATHER_SNAPSHOT.zone.name
+    'AMBA Oeste'
   );
   const [dashboard, setDashboard] =
-    useState<WeatherDashboardData>(WEATHER_SNAPSHOT);
+    useState<WeatherDashboardData | null>(null);
   const [status, setStatus] = useState<FetchStatus>('loading');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [forecastOffsetHours, setForecastOffsetHours] = useState<number>(0);
@@ -200,6 +199,9 @@ export function App() {
           }
           const payload = (await response.json()) as WeatherDashboardData;
           if (controller.signal.aborted) return;
+          if (!payload.suspension_predictions?.every((item) => item.source_type)) {
+            throw new Error('Respuesta sin procedencia de impactos');
+          }
           setDashboard(payload);
           setStatus('live');
           lastFetchedMsRef.current = Date.now();
@@ -227,19 +229,8 @@ export function App() {
         setNowMs(Date.now());
       } catch (error) {
         if (controller.signal.aborted) return;
-        console.warn(
-          'No se pudo conectar a Open-Meteo, usando snapshot local:',
-          error
-        );
-        setDashboard({
-          ...WEATHER_SNAPSHOT,
-          zone: {
-            ...WEATHER_SNAPSHOT.zone,
-            name: selectedZone,
-            center:
-              ZONE_COORDINATES[selectedZone] ?? WEATHER_SNAPSHOT.zone.center,
-          },
-        });
+        console.warn('Sin datos meteorológicos disponibles', error);
+        setDashboard(null);
         setStatus('fallback');
       } finally {
         if (!controller.signal.aborted) {
@@ -292,6 +283,21 @@ export function App() {
     setRefreshNonce((n) => n + 1);
   };
 
+  if (!dashboard || status === 'loading' || status === 'fallback') {
+    return (
+      <main className="grid min-h-screen place-content-center gap-4 bg-[#0B1120] p-6 text-center text-white" role="status">
+        <h1 className="text-xl font-bold">VigIA · {selectedZone}</h1>
+        {isRefreshing || status === 'loading' ? 'Consultando datos…' : (
+          <>
+            <p>Sin conexión a las fuentes. Alertas sin verificar.</p>
+            <a className="text-sky-300 underline" href="https://www.smn.gob.ar/alertas">Consultar el SMN</a>
+            <button className="rounded-lg bg-sky-800 p-3" onClick={handleManualRefresh}>Reintentar</button>
+          </>
+        )}
+      </main>
+    );
+  }
+
   const {
     zone,
     smn_cap_alert: alert,
@@ -311,7 +317,8 @@ export function App() {
       }
     : ALERT_BADGE[alert.level];
   const smnAlertUrl = alert.official_url ?? 'https://www.smn.gob.ar/alertas';
-  const trendLabel =
+  const delta = vars.pressure_delta_3h.value;
+  const trendLabel = delta === null ? "Datos insuficientes" :
     vars.pressure_delta_3h.trend === 'down'
       ? 'En descenso'
       : vars.pressure_delta_3h.trend === 'up'
@@ -374,11 +381,11 @@ export function App() {
     );
   }
 
-  if (vars.pressure_delta_3h.value <= -2) {
+  if (delta !== null && delta <= -2) {
     aiSummaryParts.push(
       `Baja marcada de presión (${vars.pressure_delta_3h.value} hPa en 3h): inestabilidad en aumento.`
     );
-  } else if (vars.pressure_delta_3h.value >= 1) {
+  } else if (delta !== null && delta >= 1) {
     aiSummaryParts.push(
       `Presión en recuperación (+${vars.pressure_delta_3h.value} hPa en 3h): atmósfera estabilizándose.`
     );
@@ -593,25 +600,33 @@ export function App() {
           />
 
           <aside className="flex flex-col gap-4">
-            {/* Módulo A: Predicción de Suspensiones */}
+            {/* Módulo A: Impacto por actividad */}
             <section className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-bold text-[#F8FAFC]">
-                    Predicción de Suspensiones
+                    Impacto por actividad
                   </h2>
                   <p className="text-[11px] text-[#94A3B8]">
-                    IA + Análogos Históricos (ERA5 · pgvector)
+                    Indicadores experimentales · Sin probabilidades calibradas
                   </p>
                 </div>
                 <span className="font-mono-tabular rounded-md border border-[#1E293B] bg-[#0B1120] px-2 py-0.5 text-[10px] font-medium text-[#38BDF8]">
-                  KNN k=20
+                  {predictions.some((p) => p.source_type === 'live_heuristic') ? 'Reglas' : 'Análogos'}
                 </span>
               </div>
 
               <div className="space-y-2.5">
                 {predictions.map((item) => {
-                  const st = ALERT_BADGE[item.severity];
+                  const st = item.severity ? ALERT_BADGE[item.severity] : {
+                    text: 'text-slate-300', borderLeft: 'border-l-slate-500',
+                  };
+                  const source = {
+                    live_heuristic: 'Regla meteorológica actual',
+                    observed_analogs: 'Reportes observados',
+                    bootstrap_rules: 'Umbrales históricos simulados',
+                    insufficient_data: 'Sin reportes verificables',
+                  }[item.source_type];
                   return (
                     <article
                       key={item.id}
@@ -623,23 +638,19 @@ export function App() {
                             {item.activity}
                           </h3>
                           <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-                            Impacto en{' '}
-                            <span className="font-mono-tabular text-[#F8FAFC]">
-                              ~{item.lead_time_min} min
-                            </span>
+                            {source}
                           </p>
                           <p className="mt-1 text-[11px] text-[#64748B]">
                             {item.evidence}
                           </p>
                         </div>
-                        <div className="shrink-0 text-right">
+                        <div className="max-w-24 text-right">
                           <p
-                            className={`font-mono-tabular text-xl font-bold leading-none ${st.text}`}
+                            className={`text-xs font-bold leading-snug ${st.text}`}
                           >
-                            {item.probability_pct}%
-                          </p>
-                          <p className="mt-1 text-[10px] text-[#94A3B8]">
-                            {item.label}
+                            {item.severity
+                              ? {green: 'Bajo', yellow: 'Medio', orange: 'Alto', red: 'Muy alto'}[item.severity]
+                              : item.label}
                           </p>
                         </div>
                       </div>
@@ -649,12 +660,12 @@ export function App() {
               </div>
             </section>
 
-            {/* Módulo B: Consenso Multi-Modelo */}
+            {/* Módulo B: Acuerdo actual · lluvia y ráfagas */}
             <section className="flex-1 rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-bold text-[#F8FAFC]">
-                    Consenso Multi-Modelo
+                    Acuerdo actual · lluvia y ráfagas
                   </h2>
                   <p className="mt-0.5 text-[11px] text-[#94A3B8]">
                     {consensus.summary}
@@ -882,11 +893,11 @@ export function App() {
           <article className="flex items-center justify-between gap-3 rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
             <div>
               <p className="text-xs font-medium text-[#94A3B8]">
-                Caída de presión (3h)
+                Cambio de presión (3 h)
               </p>
               <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-[#F8FAFC]">
-                {vars.pressure_delta_3h.value > 0 ? '+' : ''}
-                {vars.pressure_delta_3h.value}{' '}
+                {delta !== null && delta > 0 ? '+' : ''}
+                {delta ?? '—'}{' '}
                 <span className="text-sm font-medium text-[#94A3B8]">
                   {vars.pressure_delta_3h.unit}
                 </span>
