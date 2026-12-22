@@ -94,10 +94,11 @@ def _format_valid_until(expires_iso: Optional[str]) -> str:
 def _parse_cap_xml(xml_text: str) -> List[Dict[str, Any]]:
     """Extrae alertas CAP desde un XML directo o un feed RSS/Atom que las envuelva."""
     alerts: List[Dict[str, Any]] = []
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return alerts
+    root = ET.fromstring(xml_text)
+    if _strip_ns(root.tag) not in {"alert", "feed", "rss"}:
+        raise ET.ParseError("Unexpected CAP document")
+    if not any(_strip_ns(node.tag) == "info" for node in root.iter()):
+        raise ET.ParseError("No embedded CAP information")
 
     for elem in root.iter():
         if _strip_ns(elem.tag) != "info":
@@ -131,6 +132,8 @@ def _parse_cap_xml(xml_text: str) -> List[Dict[str, Any]]:
                             polygons.append(poly)
 
         level = _map_cap_level(severity, event, headline)
+        if level != "green" and not any(len(poly) >= 3 for poly in polygons):
+            raise ET.ParseError("Missing CAP coverage")
         if level != "green":
             alerts.append({
                 "level": level,
@@ -157,8 +160,8 @@ async def fetch_active_cap_alerts(client: httpx.AsyncClient) -> List[Dict[str, A
         _CACHE["timestamp"] = now
         return parsed
     except (httpx.HTTPError, ET.ParseError):
-        # Si falla la red, devolvemos la última caché válida sin romper el dashboard
-        return _CACHE["alerts"]
+        _CACHE.update(timestamp=0.0, alerts=[])
+        return []
 
 
 async def get_alert_for_coord(
@@ -186,7 +189,7 @@ async def get_alert_for_coord(
 
     matching = [
         a for a in alerts
-        if not a["polygons"] or any(_point_in_polygon(lat, lon, poly) for poly in a["polygons"])
+        if any(_point_in_polygon(lat, lon, poly) for poly in a["polygons"])
     ]
 
     if matching:
@@ -203,11 +206,11 @@ async def get_alert_for_coord(
 
     if feed_ok:
         return {
-            "level": fallback_level,
-            "label": LEVEL_LABELS.get(fallback_level, "SIN ALERTAS"),
-            "title": "Vigilancia meteorológica" if fallback_level != "green" else "Condiciones normales",
+            "level": "green",
+            "label": "SIN COINCIDENCIAS CAP",
+            "title": "Consultar SMN",
             "valid_until": "23:59 hs",
-            "summary": fallback_summary,
+            "summary": "Ningún polígono del feed consultado abarca este punto. Verificá el mapa oficial.",
             "source": "smn_cap",
             "official_url": smn_url,
         }

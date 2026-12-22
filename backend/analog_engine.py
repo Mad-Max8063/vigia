@@ -169,6 +169,7 @@ def predict_suspensions_from_analogs(
     zone_id: str, live_vec: List[float], k_neighbors: int = 20,
 ) -> List[Dict[str, Any]]:
     with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+        conn.read_only = True
         register_vector(conn)
         with conn.cursor() as cur:
             cur.execute(ANALOG_SQL, (zone_id, Vector(live_vec), k_neighbors))

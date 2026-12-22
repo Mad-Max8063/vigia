@@ -175,6 +175,8 @@ async def report_outcome(
     payload: ReportOutcomeRequest,
     x_admin_key: str | None = Header(default=None),
 ) -> Dict[str, Any]:
+    if os.getenv("VERCEL_ENV") == "preview" or os.getenv("VIGIA_READ_ONLY") == "1":
+        raise HTTPException(403, "Preview de solo lectura.")
     expected_key = os.getenv("REPORT_ADMIN_KEY", "").strip()
     if not expected_key:
         raise HTTPException(
@@ -255,7 +257,11 @@ async def cron_save_live_snapshots(
 
     Pensado para ejecutarse vía Vercel Cron (y protegido si CRON_SECRET está definido).
     """
+    if os.getenv("VERCEL_ENV") == "preview" or os.getenv("VIGIA_READ_ONLY") == "1":
+        raise HTTPException(403, "Preview de solo lectura.")
     cron_secret = os.getenv("CRON_SECRET", "").strip()
+    if not cron_secret:
+        raise HTTPException(503, "Cron sin configurar.")
     if cron_secret:
         expected = f"Bearer {cron_secret}"
         if not authorization or not hmac.compare_digest(authorization, expected):
@@ -368,7 +374,8 @@ async def health_check(response: Response) -> Dict[str, Any]:
     db_ok = False
     snapshots_count = 0
     try:
-        with psycopg.connect(DATABASE_URL, connect_timeout=3) as conn:
+        with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
+            conn.read_only = True
             with conn.cursor() as cur:
                 cur.execute("SELECT COUNT(*) FROM weather_snapshots;")
                 snapshots_count = int(cur.fetchone()[0])

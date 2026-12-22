@@ -96,3 +96,30 @@ class Dashboard(unittest.TestCase):
             cur.fetchone.return_value = None
             self.assertEqual(self.client.post(url, headers=headers, json=payload).status_code, 404)
             self.assertEqual(cur.execute.call_count, 1)
+
+    def test_preview_never_writes(self):
+        with patch.dict(os.environ, VERCEL_ENV="preview"), patch.object(server.psycopg, "connect") as db:
+            res = self.client.get("/api/v1/cron/snapshot", headers={"Authorization": "Bearer local-test"})
+            self.assertEqual(res.status_code, 403)
+            res = self.client.post("/api/v1/report-outcome", headers={"X-Admin-Key": "local-test"},
+                                   json={"zone": "AEP", "severity": "delay", "activity_type": "flight",
+                                         "observed_at": "2025-01-01T12:00Z"})
+            self.assertEqual(res.status_code, 403)
+            db.assert_not_called()
+
+    def test_production_cron_requires_secret(self):
+        with patch.dict(os.environ, VERCEL_ENV="production", CRON_SECRET=""):
+            self.assertEqual(self.client.get("/api/v1/cron/snapshot").status_code, 503)
+
+    def test_invalid_cap_does_not_claim_official_clear(self):
+        import asyncio
+        import httpx
+        from backend import smn_cap
+        async def check():
+            for content in ("<html/>", "<rss/>", "bad xml", "<alert><info><severity>Severe</severity></info></alert>"):
+                transport = httpx.MockTransport(lambda req: httpx.Response(200, text=content))
+                async with httpx.AsyncClient(transport=transport) as client:
+                    with patch.dict(smn_cap._CACHE, timestamp=1, alerts=[]):
+                        result = await smn_cap.get_alert_for_coord(client, -34.5, -58.4)
+                        self.assertEqual(result["label"], "SMN NO VERIFICADO")
+        asyncio.run(check())
