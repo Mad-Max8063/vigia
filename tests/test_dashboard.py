@@ -38,7 +38,7 @@ class Dashboard(unittest.TestCase):
             "get_metar_for_zone": None, "generate_tactical_analysis": None,
             "get_alert_for_coord": {"level": "green", "source": "fallback", "label": "SMN NO VERIFICADO",
                                     "title": "Verificar", "summary": "Sin verificar", "valid_until": ""},
-            "get_osint_layers": {"lightning_30km": 0, "cameras": []},
+            "get_osint_layers": {"lightning": {"flashes": None}, "cameras": [], "checked_at": None},
         }.items():
             self.enterContext(patch.object(server, name, AsyncMock(return_value=value)))
 

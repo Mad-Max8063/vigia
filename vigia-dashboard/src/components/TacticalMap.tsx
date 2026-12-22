@@ -3,7 +3,6 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type {
   HourlyForecastPoint,
   MapLayers,
-  PublicCameraPin,
   ZoneName,
 } from '../types/weather';
 
@@ -154,11 +153,22 @@ export function TacticalMap({
     radar_live: layers.radar_live.active,
     clouds: true,
     simulation: false,
-    lightning: layers.lightning.active,
+    lightning: true,
     air_quality_smoke: layers.air_quality_smoke.active,
-    public_cameras: layers.public_cameras.active,
+    public_cameras: true,
   });
-  const [selectedCam, setSelectedCam] = useState<PublicCameraPin | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedCam = layers.public_cameras.pins.find((pin) => pin.id === selectedId);
+  const glm = layers.lightning;
+  const statusLabels = {
+    live_reported: 'En vivo según la fuente', player: 'Reproductor disponible',
+    offline: 'Fuera de horario o sin señal', unverified: 'Señal sin verificar',
+  };
+  const localTime = (stamp: string) => new Date(stamp).toLocaleTimeString('es-AR', {
+    hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires',
+  });
+  const fresh = glm.end && Date.now() - Date.parse(glm.end) < 7 * 60_000;
+  const showFlashes = Boolean(activeLayers.lightning && fresh && !activeLayers.simulation);
   const [radarHost, setRadarHost] = useState<string>(
     'https://tilecache.rainviewer.com'
   );
@@ -584,11 +594,19 @@ export function TacticalMap({
       weight: activeLayers.lightning ? 1.5 : 1,
       opacity: activeLayers.lightning ? 0.55 : 0.2,
       dashArray: '4 7',
-      fill: activeLayers.lightning && layers.lightning.strikes_30km_last_15m > 0,
+      fill: showFlashes && glm.points.length > 0,
       fillColor: '#F59E0B',
       fillOpacity: 0.06,
       interactive: false,
     }).addTo(group);
+
+    if (showFlashes) {
+      for (const point of glm.points) {
+        L.circleMarker(point, {
+          radius: 4, color: '#FDE68A', weight: 1, fillColor: '#F59E0B', fillOpacity: 0.9,
+        }).bindTooltip('Destello óptico · GOES-19 GLM').addTo(group);
+      }
+    }
 
     // Capa Humo / PM2.5
     if (activeLayers.air_quality_smoke) {
@@ -663,12 +681,8 @@ export function TacticalMap({
     // Pins de cámaras públicas
     if (activeLayers.public_cameras) {
       for (const cam of layers.public_cameras.pins) {
-        const dotColor =
-          cam.status === 'rain_detected'
-            ? '#F97316'
-            : cam.status === 'low_ceiling'
-              ? '#F59E0B'
-              : '#10B981';
+        const dotColor = cam.status === 'live_reported' ? '#10B981'
+          : cam.status === 'player' ? '#38BDF8' : '#94A3B8';
 
         L.circleMarker([cam.coords[0], cam.coords[1]], {
           radius: 7,
@@ -683,7 +697,7 @@ export function TacticalMap({
             offset: [0, 8],
             className: 'vigia-cam-label',
           })
-          .on('click', () => setSelectedCam(cam))
+          .on('click', () => setSelectedId(cam.id))
           .addTo(group);
       }
     }
@@ -694,7 +708,8 @@ export function TacticalMap({
     activeLayers.lightning,
     activeLayers.air_quality_smoke,
     activeLayers.public_cameras,
-    layers.lightning.strikes_30km_last_15m,
+    showFlashes,
+    glm.points,
     layers.air_quality_smoke.pm25,
     layers.public_cameras.pins,
     forecastOffsetHours,
@@ -869,32 +884,59 @@ export function TacticalMap({
           </div>
         </div>
 
-        {/* Badge de preview de cámara seleccionada */}
-        {selectedCam && activeLayers.public_cameras && (
-          <div className="absolute bottom-3 left-3 z-[500] w-72 max-w-[calc(100%-64px)] rounded-xl border border-[#1E293B] bg-[#0B1120]/92 p-3 backdrop-blur-md">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono-tabular text-xs font-semibold text-[#F8FAFC]">
-                {selectedCam.id} · {selectedCam.name}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedCam(null)}
-                className="text-xs text-[#94A3B8] hover:text-[#F8FAFC]"
-                aria-label="Cerrar vista de cámara"
-              >
-                ✕
-              </button>
-            </div>
-            <p className="mt-1 text-xs text-[#94A3B8]">{selectedCam.caption}</p>
-            <div className="mt-2 flex items-center justify-between text-[11px]">
-              <span className="font-mono-tabular text-[#38BDF8]">
-                Vis: {selectedCam.visibility_km} km
-              </span>
-              <span className="text-[#64748B]">
-                {selectedCam.coords[0].toFixed(3)},{' '}
-                {selectedCam.coords[1].toFixed(3)}
+      </div>
+
+      <div className="grid gap-3 border-t border-slate-800 bg-[#0B1120] p-3 text-xs text-slate-300">
+        {activeLayers.lightning && (
+          <div aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-amber-300">Rayos · 30 km · 15 min</strong>
+              <span className="font-mono text-slate-100">
+                {!fresh || glm.status === 'unavailable' ? 'Fuente no disponible'
+                  : glm.status === 'partial' ? 'Datos parciales · ' + glm.valid_files + '/' + glm.expected_files
+                  : glm.flashes + (glm.flashes === 1 ? ' destello detectado' : ' destellos detectados')}
               </span>
             </div>
+            <p className="mt-1 text-slate-400">
+              NOAA GOES-19 GLM {glm.start && glm.end && '· ' + localTime(glm.start) + '–' + localTime(glm.end) + ' ART'}
+              {' · '}Detecciones ópticas, incluso dentro de las nubes.
+              {activeLayers.simulation && ' Puntos ocultos durante la simulación.'}
+              {fresh && glm.flashes != null && glm.flashes > glm.points.length && ' Mapa limitado a 250 puntos.'}
+            </p>
+          </div>
+        )}
+        {activeLayers.public_cameras && (
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <strong>Cámaras del AMBA</strong>
+              {!layers.public_cameras.pins.length && <span>Fuente no disponible</span>}
+              {layers.public_cameras.pins.map((cam) => (
+                <button key={cam.id} type="button" aria-pressed={cam.id === selectedId}
+                  onClick={() => setSelectedId(cam.id === selectedId ? null : cam.id)}
+                  className="rounded-lg border border-slate-700 px-3 py-2 text-sky-300 hover:bg-slate-800 aria-pressed:bg-sky-950">
+                  {cam.name}
+                </button>
+              ))}
+            </div>
+            {selectedCam && (
+              <div className="mt-3 rounded-lg border border-slate-700 p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <strong>{selectedCam.name} · {selectedCam.provider}</strong>
+                  <button type="button" className="text-sky-300" onClick={() => setSelectedId(null)}>Cerrar cámara</button>
+                </div>
+                {selectedCam.video_id && (
+                  <iframe className="aspect-video min-h-[210px] w-full rounded-md"
+                    title={'Cámara de ' + selectedCam.name}
+                    src={'https://www.youtube-nocookie.com/embed/' + selectedCam.video_id + '?playsinline=1&rel=0'}
+                    referrerPolicy="strict-origin-when-cross-origin" allowFullScreen />
+                )}
+                <p className="my-2 text-slate-400">
+                  {statusLabels[selectedCam.status]} · Ubicación aproximada
+                  {layers.public_cameras.checked_at && ' · Consulta ' + localTime(layers.public_cameras.checked_at) + ' ART'}
+                </p>
+                <a href={selectedCam.url} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline">Ver en la fuente ↗</a>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1016,7 +1058,7 @@ export function TacticalMap({
             dbz={dbz}
             windDirection={windDirection}
             windSpeedKmh={windSpeedKmh}
-            cameras={layers.public_cameras.pins}
+            cameras={activeLayers.public_cameras ? layers.public_cameras.pins : []}
             initialShowRadar={activeLayers.radar_live}
             initialShowClouds={activeLayers.clouds}
             onClose={() => setIs3DOpen(false)}

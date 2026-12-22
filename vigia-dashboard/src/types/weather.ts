@@ -31,9 +31,10 @@ export interface PublicCameraPin {
   id: string;
   name: string;
   coords: [number, number];
-  status: string;
-  visibility_km: number;
-  caption: string;
+  status: 'live_reported' | 'player' | 'offline' | 'unverified';
+  provider: string;
+  url: string;
+  video_id: string | null;
 }
 
 export interface MapLayers {
@@ -45,7 +46,13 @@ export interface MapLayers {
   };
   lightning: {
     active: boolean;
-    strikes_30km_last_15m: number;
+    status: 'complete' | 'partial' | 'unavailable';
+    flashes: number | null;
+    points: [number, number][];
+    start: string | null;
+    end: string | null;
+    valid_files: number;
+    expected_files: number;
   };
   air_quality_smoke: {
     active: boolean;
@@ -55,6 +62,7 @@ export interface MapLayers {
   public_cameras: {
     active: boolean;
     pins: PublicCameraPin[];
+    checked_at: string | null;
   };
 }
 

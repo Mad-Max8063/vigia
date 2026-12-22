@@ -667,14 +667,7 @@ async def get_dashboard(
                 fallback_level=fallback_alert_level,
                 fallback_summary=fallback_alert_summary,
             ),
-            get_osint_layers(
-                ext_client,
-                lat,
-                lon,
-                max_rain=max(max(rains), 3.0 if live_precip_active else 0.0),
-                vis_km=vis_km,
-                force_refresh=refresh,
-            ),
+            get_osint_layers(ext_client, lat, lon),
             generate_tactical_analysis(
                 ext_client,
                 zone_id,
@@ -712,14 +705,12 @@ async def get_dashboard(
                 ),
                 "movement": f"{gust_dir} ({int(gust_val * 0.6)} km/h)",
             },
-            "lightning": {
-                "active": osint_layers["lightning_30km"] > 0,
-                "strikes_30km_last_15m": osint_layers["lightning_30km"],
-            },
+            "lightning": osint_layers["lightning"],
             "air_quality_smoke": {"active": False, "pm25": pm25, "status": air_status},
             "public_cameras": {
                 "active": True,
                 "pins": osint_layers["cameras"],
+                "checked_at": osint_layers["checked_at"],
             },
         },
         "suspension_predictions": suspension_predictions,

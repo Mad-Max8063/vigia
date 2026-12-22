@@ -22,7 +22,7 @@ Dashboard **open-source y transparente** de clima en vivo para el **AMBA** (`AMB
    - **Nubes satelitales infrarrojas (NASA GIBS `GOES-East Band 13`):** cobertura nubosa real sobre Sudamérica y Argentina.
    - **Capa `Simulación` (exclusiva):** visualización sintética estilo **SINARAME ZH MAX [dBZ]** georreferenciada (acompaña pan y zoom), guiada por viento real, `cloud_cover` y `rain_mm`. Solo anima al apretar **Play** e incluye el aviso explícito *"Estimación visual · no oficial SMN"*.
    - **Botón `Vista 3D`:** globo 3D nativo con **MapLibre GL** (satélite Esri World Imagery, nubes GOES-East, radar RainViewer y anillos/cámaras del AMBA) sin salir de VigIA.
-5. **Alertas SMN CAP y capas OSINT:** parser CAP 1.2 / RSS con ray-casting de polígonos (`backend/smn_cap.py`) y hooks configurables para rayos y cámaras públicas (`backend/osint_feeds.py`).
+5. **Alertas SMN CAP y capas OSINT:** parser CAP 1.2 / RSS con ray-casting de polígonos (`backend/smn_cap.py`) y observaciones GLM y cámaras públicas (`backend/osint_feeds.py`).
 
 ---
 
@@ -35,7 +35,7 @@ Navegador (React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Leaflet)
    ├── GET /health                             ├── Open-Meteo (ECMWF, GFS, ICON + PM2.5 + 6h)
    ├── GET /api/v1/cron/snapshot (diario)      ├── Neon Postgres + pgvector (96.830+ ERA5/LIVE snapshots)
    └── POST /api/v1/report-outcome (admin)     ├── SMN CAP/RSS + fallback honesto
-                                               └── Hooks OSINT (cámaras / rayos)
+                                               └── Cámaras del AMBA + NOAA GOES-19 GLM
    │
    ├── Tiles mapa oscuro: OpenStreetMap
    ├── Radar precipitación: RainViewer API
@@ -56,7 +56,7 @@ VigIA/
 │   ├── server.py                 # API FastAPI, caché TTL 2m, /health, /cron/snapshot, /report-outcome
 │   ├── analog_engine.py          # Vectorización 16D + KNN exacto sobre Neon pgvector
 │   ├── smn_cap.py                # Parser CAP 1.2 / RSS con ray-casting y fallback honesto
-│   ├── osint_feeds.py            # Hooks de rayos y cámaras públicas con caché 2m
+│   ├── osint_feeds.py            # Estado de cámaras y consulta a lightning.py
 │   ├── backfill_era5.py          # Script histórico para poblar ERA5 (2021–2026)
 │   ├── schema.sql                # Extensión vector, tablas weather_snapshots / event_outcomes, índice HNSW
 │   └── vector_scaler.json        # Medias, desvíos y pesos por zona para Z-score
@@ -97,13 +97,18 @@ Para ejecutar las pruebas locales desde la raíz, instalá requirements.txt y co
 
 ---
 
+## Rayos y cámaras del AMBA
+
+- [NOAA GOES-19](https://registry.opendata.aws/noaa-goes/) ofrece archivos GLM-L2-LCFA de 20 segundos. VigIA toma 45 intervalos consecutivos y cuenta centroides de destellos ópticos con calidad 0 a 30 km del punto seleccionado. Incluye actividad dentro de las nubes. No identifica impactos en tierra. Se muestran hasta 250 puntos en el mapa 2D. Con huecos se identifican datos parciales y el total queda nulo. El backend descarta ventanas con más de cinco minutos de demora. Un cero indica que no hubo detecciones filtradas en una ventana completa.
+- [Escuela Ombú](https://escuelaombu.com.ar/camara/) informa la transmisión de Acassuso. Para el [Obelisco](https://www.youtube.com/@ArgentinaNewsTV/live) se comprueba el reproductor público de Argentina News mediante oEmbed. Puede terminar o cambiar el video. El reproductor de YouTube sólo se carga al seleccionar la cámara. Las posiciones son aproximadas.
+- No se requieren claves para estas capas. La descarga inicial de 45 archivos consume red y cómputo. Se reutilizan los puntos por intervalo en memoria mientras el proceso queda activo. Sin backend se indica falta de datos.
+
 ## Variables de entorno
 
 - `DATABASE_URL` — Connection string de PostgreSQL con `pgvector` (ej. Neon Free).
 - `GEMINI_API_KEY` — Opcional: habilita el diagnóstico táctico redactado por **Gemini Flash-Lite** (caché 15 min por zona; fallback automático a reglas locales).
 - `GROQ_API_KEY` — Opcional: respaldo LLM vía Groq si Gemini no responde o llega a límite.
 - `SMN_CAP_FEED_URL` — URL del feed CAP/RSS oficial de alertas SMN (opcional).
-- `OSINT_CAMERAS_URL` / `OSINT_LIGHTNING_URL` — Endpoints externos opcionales.
 - `REPORT_ADMIN_KEY` — Habilita y protege `POST /api/v1/report-outcome`.
 - `CRON_SECRET` — Protege `GET /api/v1/cron/snapshot` (Vercel Cron lo envía como `Bearer`).
 - `CORS_ORIGINS` — Lista separada por comas de orígenes CORS permitidos.

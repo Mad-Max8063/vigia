@@ -318,35 +318,12 @@ export async function fetchLiveOpenMeteo(
         cell_label: maxRain > 10 ? 'Celda activa' : 'Sin eco severo',
         movement: `${gustDir} (${Math.round(gustVal * 0.6)} km/h)`,
       },
-      lightning: { active: false, strikes_30km_last_15m: 0 },
-      air_quality_smoke: { active: false, pm25, status: airStatus },
-      public_cameras: {
-        active: true,
-        pins: [
-          {
-            id: 'CAM-04',
-            name: 'Morón',
-            coords: [-34.653, -58.62],
-            status: maxRain > 2 ? 'rain_detected' : 'clear',
-            visibility_km: visKm,
-            caption:
-              maxRain > 2
-                ? 'Precipitación activa detectada en el sector oeste.'
-                : 'Sin lluvia activa en el punto de observación.',
-          },
-          {
-            id: 'CAM-11',
-            name: 'Aeroparque',
-            coords: [-34.559, -58.416],
-            status: maxRain > 5 ? 'low_ceiling' : 'clear',
-            visibility_km: visKm,
-            caption:
-              maxRain > 5
-                ? 'Techo bajo y reducción de visibilidad sobre cabecera.'
-                : 'Visibilidad operativa normal.',
-          },
-        ],
+      lightning: {
+        active: false, status: 'unavailable', flashes: null, points: [],
+        start: null, end: null, valid_files: 0, expected_files: 45,
       },
+      air_quality_smoke: { active: false, pm25, status: airStatus },
+      public_cameras: { active: false, checked_at: null, pins: [] },
     },
     suspension_predictions: [
       {
