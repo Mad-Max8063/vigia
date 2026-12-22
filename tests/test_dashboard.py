@@ -60,6 +60,12 @@ class Dashboard(unittest.TestCase):
             self.assertEqual([p["source_type"] for p in data["suspension_predictions"]],
                              ["observed_analogs", "bootstrap_rules", "insufficient_data"])
 
+    def test_public_refresh_respects_cache(self):
+        with patch.dict(os.environ, VERCEL_ENV="production"):
+            self.dashboard()
+            self.dashboard()
+            self.predict.assert_called_once()
+
     def test_degraded(self):
         self.predict.side_effect = RuntimeError("offline test")
         for item in self.dashboard()["suspension_predictions"]:

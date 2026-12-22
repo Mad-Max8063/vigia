@@ -397,6 +397,9 @@ async def get_dashboard(
     zone: str = Query("AMBA Oeste"),
     refresh: bool = Query(False),
 ) -> Dict[str, Any]:
+    # En producción el botón también respeta la cuota compartida por zona.
+    if os.getenv("VERCEL_ENV") == "production":
+        refresh = False
     response.headers["Cache-Control"] = (
         "no-store, no-cache, must-revalidate"
         if refresh
