@@ -226,7 +226,7 @@ export async function fetchLiveOpenMeteo(
   for (let i = 0; i < 6 && startIdx + i < times.length; i++) {
     const idx = startIdx + i;
     const rawTime = times[idx];
-    const dt = new Date(rawTime);
+    const dt = new Date(rawTime + '-03:00');
     const label =
       i === 0
         ? 'Ahora'
@@ -282,7 +282,6 @@ export async function fetchLiveOpenMeteo(
   const gustDir = degToCardinal(ecmwf.current?.wind_direction_10m ?? 225);
 
   const pm25 = Math.round((air.current?.pm2_5 ?? 12) * 10) / 10;
-  const visKm = pm25 > 35 ? 4.5 : pm25 > 20 ? 8.0 : 10.0;
   const airStatus =
     pm25 > 35
       ? 'Humo / Bruma moderada'
@@ -314,9 +313,6 @@ export async function fetchLiveOpenMeteo(
     map_layers: {
       radar_live: {
         active: true,
-        max_dbz: maxRain > 15 ? 52 : maxRain > 2 ? 28 : 10,
-        cell_label: maxRain > 10 ? 'Celda activa' : 'Sin eco severo',
-        movement: `${gustDir} (${Math.round(gustVal * 0.6)} km/h)`,
       },
       lightning: {
         active: false, status: 'unavailable', flashes: null, points: [],
@@ -402,7 +398,7 @@ export async function fetchLiveOpenMeteo(
       air_quality_visibility: {
         pm25,
         pm25_unit: 'µg/m³',
-        visibility_km: visKm,
+        visibility_km: null,
         status: airStatus,
       },
     },

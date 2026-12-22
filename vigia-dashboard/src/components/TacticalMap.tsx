@@ -89,7 +89,7 @@ function formatFrameLabel(
 ): string {
   if (!frames.length) return 'SIN RADAR';
   const clamped = Math.max(0, Math.min(frames.length - 1, frameIndex));
-  if (clamped === frames.length - 1) return 'AHORA';
+
   const date = new Date(frames[clamped].time * 1000);
   return (
     date.toLocaleTimeString('es-AR', {
@@ -184,7 +184,7 @@ export function TacticalMap({
   );
 
   const [lat, lon] = center;
-  const dbz = layers.radar_live.max_dbz;
+
   const activeRadarTileUrl = radarFrames.length
     ? `${radarHost}${radarFrames[Math.max(0, Math.min(radarFrames.length - 1, frameIndex))].path}/256/{z}/{x}/{y}/2/1_1.png`
     : null;
@@ -292,8 +292,8 @@ export function TacticalMap({
 
   // Sincronizar capa Simulación con el switch LIVE / +1h..+6h (y frenar Play al volver a 0)
   useEffect(() => {
+    setIsPlaying(false);
     if (forecastOffsetHours === 0) {
-      setIsPlaying(false);
       setActiveLayers((prev) =>
         prev.simulation ? { ...prev, simulation: false } : prev
       );
@@ -513,18 +513,13 @@ export function TacticalMap({
     };
   }, [lat, lon, isPlaying, activeLayers.simulation, windDirection]);
 
-  // Reproducción tranquila del simulador: 2.2s por paso (+1h -> +2h -> +3h -> +4h -> +5h -> +6h -> +1h...)
   useEffect(() => {
-    if (!isPlaying) return;
+    if (!isPlaying || activeLayers.simulation || !activeLayers.radar_live || radarFrames.length < 2) return;
     const timer = window.setInterval(() => {
-      onForecastOffsetChange(
-        forecastOffsetHours >= 6 || forecastOffsetHours <= 0
-          ? 1
-          : forecastOffsetHours + 1
-      );
-    }, 2200);
+      setFrameIndex(i => (i + 1) % radarFrames.length);
+    }, 900);
     return () => window.clearInterval(timer);
-  }, [isPlaying, forecastOffsetHours, onForecastOffsetChange]);
+  }, [isPlaying, activeLayers.simulation, activeLayers.radar_live, radarFrames.length]);
 
   // Actualizar capa de nubes satelitales reales GOES-East IR (NASA GIBS, gratis sin API key)
   useEffect(() => {
@@ -778,34 +773,10 @@ export function TacticalMap({
           aria-hidden="true"
         />
 
-        {/* Leyenda vertical dBZ estilo SINARAME cuando Simulación está activa */}
         {activeLayers.simulation && (
           <>
-            <div className="pointer-events-none absolute top-14 right-3 z-[500] flex flex-col items-center gap-1 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 px-2 py-2.5 backdrop-blur-md">
-              <span className="font-mono-tabular text-[9px] font-bold text-[#94A3B8]">
-                dBZ
-              </span>
-              <div className="flex items-stretch gap-1.5">
-                <div
-                  className="h-36 w-2.5 rounded-sm"
-                  style={{
-                    background:
-                      'linear-gradient(to bottom, #e0f2fe 0%, #b22494 18%, #d63a2a 36%, #c4be2d 55%, #229448 75%, #1e6eb8 100%)',
-                  }}
-                />
-                <div className="font-mono-tabular flex flex-col justify-between text-[9px] text-[#CBD5E1]">
-                  <span>65</span>
-                  <span>50</span>
-                  <span>40</span>
-                  <span>30</span>
-                  <span>20</span>
-                  <span>10</span>
-                </div>
-              </div>
-            </div>
-
             <div className="pointer-events-auto absolute bottom-3 left-3 z-[500] flex items-center gap-2 rounded-lg border border-[#A855F7]/35 bg-[#0B1120]/88 px-2.5 py-1 text-[10px] font-medium text-[#E9D5FF]/90 backdrop-blur-md">
-              <span>Estimación visual · no oficial SMN</span>
+              <span>Simulación ilustrativa · Sin datos de radar</span>
               <button
                 type="button"
                 onClick={exitSimulation}
@@ -869,7 +840,7 @@ export function TacticalMap({
           {/* Telemetría rápida del radar */}
           <div className="pointer-events-auto hidden rounded-xl border border-[#1E293B] bg-[#0B1120]/85 px-3 py-1.5 text-[11px] backdrop-blur-md sm:block">
             <span className="font-mono-tabular font-semibold text-[#38BDF8]">
-              {dbz} dBZ
+              {activeLayers.simulation ? 'Ilustración' : formatFrameLabel(radarFrames, frameIndex)}
             </span>
             <span className="mx-1.5 text-[#475569]">·</span>
             <span className="text-[#94A3B8]">
@@ -934,7 +905,7 @@ export function TacticalMap({
                   {statusLabels[selectedCam.status]} · Ubicación aproximada
                   {layers.public_cameras.checked_at && ' · Consulta ' + localTime(layers.public_cameras.checked_at) + ' ART'}
                 </p>
-                <a href={selectedCam.url} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline">Ver en la fuente ↗</a>
+                <a href={selectedCam.url} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline">Ver en la fuente ↗ · Señal sin verificar</a>
               </div>
             )}
           </div>
@@ -946,16 +917,9 @@ export function TacticalMap({
         <button
           type="button"
           onClick={() => {
-            if (isPlaying) {
-              setIsPlaying(false);
-              return;
-            }
-            setActiveLayers((prev) => ({ ...prev, simulation: true }));
-            if (forecastOffsetHours === 0) {
-              onForecastOffsetChange(1);
-            }
-            setIsPlaying(true);
+            setIsPlaying(!isPlaying);
           }}
+          disabled={activeLayers.simulation || !activeLayers.radar_live || radarFrames.length < 2}
           className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition sm:h-7 sm:w-7 ${
             isPlaying
               ? 'border-[#A855F7]/70 bg-[#A855F7]/20 text-[#E9D5FF]'
@@ -963,13 +927,13 @@ export function TacticalMap({
           }`}
           aria-label={
             isPlaying
-              ? 'Pausar simulación'
-              : 'Activar y reproducir simulación en loop'
+              ? 'Pausar radar'
+              : 'Reproducir historial de radar'
           }
           title={
             isPlaying
-              ? 'Pausar simulación'
-              : 'Activar simulación y reproducir en loop (+1h a +6h)'
+              ? 'Pausar radar'
+              : 'Reproducir historial de radar'
           }
         >
           {isPlaying ? (
@@ -1010,7 +974,7 @@ export function TacticalMap({
 
         {/* Switch Tiempo Real / Adelantar proyección */}
         <div className="flex items-center gap-1 border-l border-[#1E293B] pl-2.5">
-          {[0, 1, 2, 3, 6].map((h) => {
+          {[0, 1, 2, 3, 4, 5].map((h) => {
             const active = forecastOffsetHours === h;
             return (
               <button
@@ -1055,7 +1019,6 @@ export function TacticalMap({
             center={center}
             radarTileUrl={activeRadarTileUrl}
             cloudTileUrl={activeCloudTileUrl}
-            dbz={dbz}
             windDirection={windDirection}
             windSpeedKmh={windSpeedKmh}
             cameras={activeLayers.public_cameras ? layers.public_cameras.pins : []}

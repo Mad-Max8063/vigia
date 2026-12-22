@@ -27,7 +27,7 @@ def read_granule(raw, start):
             if abs((actual - expected).total_seconds()) > 0.5:
                 raise ValueError("GLM coverage mismatch")
         lat, lon, flag = (ds[name][:] for name in ("flash_lat", "flash_lon", "flash_quality_flag"))
-        if not (lat.shape == lon.shape == flag.shape) or not (flag == 0).any():
+        if not (lat.shape == lon.shape == flag.shape) or (flag.size and not (flag == 0).any()):
             raise ValueError("No valid observations")
         keep = (flag == 0) & (lat > -36) & (lat < -33) & (lon > -60) & (lon < -57)
         return [(float(y), float(x)) for y, x in zip(lat[keep], lon[keep])]
@@ -102,6 +102,6 @@ async def collect(client, lat, lon, now):
 
 async def lightning(client, lat, lon):
     try:
-        return await asyncio.wait_for(collect(client, lat, lon, datetime.now(timezone.utc)), timeout=13)
+        return await asyncio.wait_for(collect(client, lat, lon, datetime.now(timezone.utc)), timeout=8)
     except (httpx.HTTPError, ET.ParseError, ValueError, asyncio.TimeoutError):
         return unavailable()

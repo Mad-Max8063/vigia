@@ -1,7 +1,7 @@
 import os
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 
 import httpx
@@ -83,12 +83,15 @@ def _map_cap_level(severity: str, event: str = "", headline: str = "") -> str:
 
 def _format_valid_until(expires_iso: Optional[str]) -> str:
     if not expires_iso:
-        return "23:59 hs"
+        return ""
     try:
         dt = datetime.fromisoformat(expires_iso.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            return ""
+        dt = dt.astimezone(timezone(timedelta(hours=-3)))
         return f"{dt.hour:02d}:{dt.minute:02d} hs"
     except ValueError:
-        return "23:59 hs"
+        return ""
 
 
 def _parse_cap_xml(xml_text: str) -> List[Dict[str, Any]]:
@@ -209,7 +212,7 @@ async def get_alert_for_coord(
             "level": "green",
             "label": "SIN COINCIDENCIAS CAP",
             "title": "Consultar SMN",
-            "valid_until": "23:59 hs",
+            "valid_until": "",
             "summary": "Ningún polígono del feed consultado abarca este punto. Verificá el mapa oficial.",
             "source": "smn_cap",
             "official_url": smn_url,

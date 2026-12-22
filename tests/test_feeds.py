@@ -9,6 +9,16 @@ from backend.osint_feeds import camera
 
 
 class Feeds(unittest.IsolatedAsyncioTestCase):
+    def test_empty_glm_granule(self):
+        import io
+        with io.BytesIO() as buf:
+            with glm.h5py.File(buf, "w") as ds:
+                ds.attrs["time_coverage_start"] = self.now.isoformat()
+                ds.attrs["time_coverage_end"] = (self.now + glm.STEP).isoformat()
+                for key in ("flash_lat", "flash_lon", "flash_quality_flag"):
+                    ds[key] = []
+            self.assertEqual(glm.read_granule(buf.getvalue(), self.now), [])
+
     async def asyncSetUp(self):
         self.now = datetime(2026, 12, 22, 0, 3, tzinfo=timezone.utc)
         self.times = [self.now - i * glm.STEP for i in range(1, 46)]

@@ -169,8 +169,8 @@ export function App() {
   const activeControllerRef = useRef<AbortController | null>(null);
 
   const loadDashboard = useCallback(
-    async (options?: { forceRefresh?: boolean; silent?: boolean }) => {
-      const forceRefresh = options?.forceRefresh ?? false;
+    async (options?: { silent?: boolean }) => {
+
       const silent = options?.silent ?? false;
 
       activeControllerRef.current?.abort();
@@ -185,10 +185,6 @@ export function App() {
       if (API_BASE_URL) {
         try {
           const qs = new URLSearchParams({ zone: selectedZone });
-          if (forceRefresh) {
-            qs.set('refresh', 'true');
-            qs.set('_ts', String(Date.now()));
-          }
           const url = `${API_BASE_URL}?${qs.toString()}`;
           const response = await fetch(url, {
             signal: controller.signal,
@@ -279,7 +275,7 @@ export function App() {
   }, []);
 
   const handleManualRefresh = () => {
-    loadDashboard({ forceRefresh: true, silent: true });
+    loadDashboard({ silent: true });
     setRefreshNonce((n) => n + 1);
   };
 
@@ -310,10 +306,10 @@ export function App() {
   const isUnverifiedSmn = alert.source === 'fallback';
   const alertStyle = isUnverifiedSmn
     ? {
-        pill: 'border-[#F59E0B]/45 bg-[#F59E0B]/10 text-[#FCD34D] hover:bg-[#F59E0B]/18',
-        dot: 'bg-[#F59E0B]',
-        borderLeft: 'border-l-[#F59E0B]',
-        text: 'text-[#FCD34D]',
+        pill: 'border-[#94A3B8]/45 bg-[#94A3B8]/10 text-[#CBD5E1] hover:bg-[#94A3B8]/18',
+        dot: 'bg-[#94A3B8]',
+        borderLeft: 'border-l-[#94A3B8]',
+        text: 'text-[#CBD5E1]',
       }
     : ALERT_BADGE[alert.level];
   const smnAlertUrl = alert.official_url ?? 'https://www.smn.gob.ar/alertas';
@@ -510,7 +506,7 @@ export function App() {
           >
             <span className="relative flex h-2 w-2">
               <span
-                className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${alertStyle.dot}`}
+                className={`absolute inline-flex h-full w-full ${isUnverifiedSmn ? 'hidden' : 'animate-ping'} rounded-full opacity-75 ${alertStyle.dot}`}
               />
               <span
                 className={`relative inline-flex h-2 w-2 rounded-full ${alertStyle.dot}`}
@@ -559,10 +555,8 @@ export function App() {
               className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                 isStale
                   ? 'border-[#F59E0B]/50 bg-[#F59E0B]/12 text-[#F59E0B]'
-                  : status === 'live' || status === 'live-direct'
+                  : status === 'live'
                     ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#10B981]'
-                    : status === 'loading'
-                      ? 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8]'
                       : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#F59E0B]'
               }`}
             >
@@ -570,10 +564,8 @@ export function App() {
                 className={`h-1.5 w-1.5 rounded-full ${
                   isStale
                     ? 'bg-[#F59E0B]'
-                    : status === 'live' || status === 'live-direct'
+                    : status === 'live'
                       ? 'bg-[#10B981]'
-                      : status === 'loading'
-                        ? 'bg-[#38BDF8]'
                         : 'bg-[#F59E0B]'
                 }`}
               />
@@ -582,9 +574,7 @@ export function App() {
                 : status === 'live'
                   ? 'En vivo'
                   : status === 'live-direct'
-                    ? 'En vivo · Open-Meteo'
-                    : status === 'loading'
-                      ? 'Sync…'
+                    ? 'Datos parciales · Solo Open-Meteo'
                       : 'Fallback'}
             </span>
           </div>
@@ -832,7 +822,7 @@ export function App() {
                     key={pt.time}
                     type="button"
                     onClick={() =>
-                      setForecastOffsetHours(idx === 0 ? 0 : idx <= 3 ? idx : 6)
+                      setForecastOffsetHours(idx)
                     }
                     className={`rounded-xl border p-2.5 text-left transition ${
                       isSelected
@@ -953,8 +943,7 @@ export function App() {
               Calidad del aire / Visibilidad
             </p>
             <p className="font-mono-tabular mt-1.5 text-2xl font-bold text-[#F8FAFC]">
-              {vars.air_quality_visibility.visibility_km}{' '}
-              <span className="text-sm font-medium text-[#94A3B8]">km</span>
+              {vars.air_quality_visibility.visibility_km == null ? 'Sin dato' : vars.air_quality_visibility.visibility_km + ' km'}
             </p>
             <p className="mt-1 text-[11px] text-[#64748B]">
               PM2.5{' '}

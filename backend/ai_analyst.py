@@ -100,6 +100,8 @@ async def _call_gemini(
                 },
                 timeout=6.5,
             )
+            if resp.status_code in (401, 403, 429):
+                return None
             if resp.status_code != 200:
                 continue
             raw_text = _extract_gemini_text(resp.json())

@@ -73,6 +73,27 @@ class Dashboard(unittest.TestCase):
             self.assertIsNone(item["lead_time_min"])
             self.assertIsNone(item["probability_pct"])
 
+    def test_unknown_zone_and_missing_observations(self):
+        self.assertEqual(self.client.get("/api/v1/dashboard?zone=bad").status_code, 422)
+        data = self.dashboard()
+        self.assertNotIn("max_dbz", data["map_layers"]["radar_live"])
+        self.assertIsNone(data["critical_variables"]["air_quality_visibility"]["visibility_km"])
+
+    def test_cron_partial_and_retry(self):
+        self.model["current"].update(surface_pressure=1012, wind_speed_10m=15, wind_direction_10m=90)
+        url = "/api/v1/cron/snapshot"
+        headers = {"Authorization": "Bearer local-test"}
+        with patch.object(server.psycopg, "connect") as connect, patch.object(server, "register_vector"), \
+                patch.object(server, "fetch_open_meteo_model", side_effect=[ValueError()] + [self.model]*7):
+            cur = connect.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+            cur.fetchone.side_effect = [None]*4 + [(1,)]*3
+            first = self.client.get(url, headers=headers)
+            self.assertEqual(first.status_code, 503)
+            self.assertEqual(len(first.json()["saved_zones"]), 3)
+            self.assertEqual(self.client.get(url, headers=headers).status_code, 200)
+            inserts = [c for c in cur.execute.call_args_list if "INSERT INTO" in c.args[0]]
+            self.assertEqual(len(inserts), 4)
+
     def test_gap(self):
         self.model["hourly"]["surface_pressure"][71] = None
         data = self.dashboard()

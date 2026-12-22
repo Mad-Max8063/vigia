@@ -41,7 +41,7 @@ def build_live_vector(
     rain_72h_mm: float,
     cape_jkg: float,
     pm25: float,
-    visibility_m: float,
+    visibility_m: float | None,
     observed_at: datetime,
 ) -> List[float] | None:
     scaler = load_scaler(zone_id)
@@ -79,7 +79,8 @@ def build_live_vector(
         mu = scaler["means"][col]
         sigma = scaler["stds"][col] if scaler["stds"][col] > 1e-6 else 1.0
         w = scaler["weights"][col]
-        vec.append(float(w * ((features[col] - mu) / sigma)))
+        value = features[col] if features[col] is not None else mu
+        vec.append(float(w * ((value - mu) / sigma)))
     return vec if all(map(math.isfinite, vec)) else None
 
 

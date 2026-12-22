@@ -12,7 +12,6 @@ interface Globe3DViewProps {
   center: [number, number]; // [lat, lon]
   radarTileUrl: string | null;
   cloudTileUrl: string;
-  dbz: number;
   windDirection: string;
   windSpeedKmh: number;
   cameras: PublicCameraPin[];
@@ -51,7 +50,6 @@ export function Globe3DView({
   center,
   radarTileUrl,
   cloudTileUrl,
-  dbz,
   windDirection,
   windSpeedKmh,
   cameras,
@@ -426,7 +424,7 @@ export function Globe3DView({
             <span className="h-2 w-2 rounded-full bg-[#38BDF8]" />
             <strong className="font-bold text-[#F8FAFC]">{zoneName}</strong>
             <span className="font-mono-tabular hidden text-[#94A3B8] sm:inline">
-              · {dbz} dBZ · {windDirection} {windSpeedKmh} km/h
+              · {windDirection} {windSpeedKmh} km/h
             </span>
           </div>
         </div>

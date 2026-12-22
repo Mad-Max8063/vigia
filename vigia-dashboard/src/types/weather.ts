@@ -40,9 +40,6 @@ export interface PublicCameraPin {
 export interface MapLayers {
   radar_live: {
     active: boolean;
-    max_dbz: number;
-    cell_label: string;
-    movement: string;
   };
   lightning: {
     active: boolean;
@@ -110,7 +107,7 @@ export interface CriticalVariables {
   air_quality_visibility: {
     pm25: number;
     pm25_unit: string;
-    visibility_km: number;
+    visibility_km: number | null;
     status: string;
   };
 }

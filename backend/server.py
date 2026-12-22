@@ -57,7 +57,7 @@ def resolve_zone(zone_input: str) -> tuple[str, Dict[str, Any]]:
     for key, val in ZONES.items():
         if zone_input.upper() == key or zone_input.lower() == val["name"].lower():
             return key, val
-    return "AMBA_OESTE", ZONES["AMBA_OESTE"]
+    raise HTTPException(422, "Zona desconocida.")
 
 
 async def fetch_open_meteo_model(
@@ -208,7 +208,7 @@ async def report_outcome(
                 if not row:
                     raise HTTPException(
                         status_code=404,
-                        detail=f"Sin medición compatible en los 30 minutos previos en {zone_id}.",
+                        detail=f"Sin medición compatible en los 30 minutos previos en {zone_id}. Beta con una captura diaria.",
                     )
                 snap_id = int(row[0])
                 cur.execute(
@@ -234,7 +234,7 @@ async def report_outcome(
     except Exception as exc:
         raise HTTPException(
             status_code=503,
-            detail=f"Base de datos no disponible para registrar reporte: {exc}",
+            detail="Base de datos no disponible para registrar reporte.",
         )
 
     # Los reportes se incorporan como antecedentes después de siete días.
@@ -251,6 +251,7 @@ async def report_outcome(
 
 @app.get("/api/v1/cron/snapshot")
 async def cron_save_live_snapshots(
+    response: Response,
     authorization: str | None = Header(default=None),
 ) -> Dict[str, Any]:
     """Guarda un snapshot real en vivo de las 4 zonas en Neon (pgvector).
@@ -270,98 +271,123 @@ async def cron_save_live_snapshots(
     art_now = datetime.now(timezone(timedelta(hours=-3)))
     saved_zones: List[str] = []
 
+    async def fetch_zone(client, zone_info):
+        lat, lon = zone_info["coords"]
+        return await asyncio.gather(
+            fetch_open_meteo_model(client, lat, lon, "ecmwf_ifs025"),
+            fetch_air_quality(client, lat, lon),
+        )
+
     async with httpx.AsyncClient() as client:
-        with psycopg.connect(DATABASE_URL, connect_timeout=8) as conn:
+        readings = await asyncio.gather(
+            *(fetch_zone(client, zone) for zone in ZONES.values()), return_exceptions=True
+        )
+
+    def persist(zone_id, ecmwf, air):
+        cur_ec = ecmwf.get("current", {})
+        ec_hourly = ecmwf.get("hourly", {})
+        hourly_times = ec_hourly.get("time", [])
+        hourly_precip = ec_hourly.get("precipitation", [])
+        pressures = ec_hourly.get("surface_pressure", [])
+
+        past_end, _, pressure_delta = pressure_window(hourly_times, pressures, art_now)
+        if pressure_delta is None:
+            return False
+        rain_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
+        rain_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
+
+        temp_c = float(cur_ec["temperature_2m"])
+        humidity_pct = float(cur_ec["relative_humidity_2m"])
+        pressure_hpa = float(cur_ec["surface_pressure"])
+        wind_speed = float(cur_ec["wind_speed_10m"])
+        wind_gust = float(cur_ec["wind_gusts_10m"])
+        wind_dir = float(cur_ec["wind_direction_10m"])
+        rain_1h = float(cur_ec["precipitation"])
+        pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
+        vis_m = None
+
+        vec = build_live_vector(
+            zone_id=zone_id,
+            temp_c=temp_c,
+            humidity_pct=humidity_pct,
+            pressure_hpa=pressure_hpa,
+            pressure_delta_3h=pressure_delta,
+            wind_speed_kmh=wind_speed,
+            wind_gust_kmh=wind_gust,
+            wind_dir_deg=wind_dir,
+            rain_1h_mm=rain_1h,
+            rain_24h_mm=float(rain_24h),
+            rain_72h_mm=float(rain_72h),
+            cape_jkg=0.0,
+            pm25=pm25,
+            visibility_m=vis_m,
+            observed_at=art_now,
+        )
+        if vec is None:
+            return False
+
+        with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
             register_vector(conn)
             with conn.cursor() as cur:
-                for zone_id, zone_info in ZONES.items():
-                    lat, lon = zone_info["coords"]
-                    ecmwf, air = await asyncio.gather(
-                        fetch_open_meteo_model(client, lat, lon, "ecmwf_ifs025"),
-                        fetch_air_quality(client, lat, lon),
+                # Serialize retries for the same zone without a schema migration.
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("vigia:" + zone_id,))
+                hour = art_now.replace(minute=0, second=0, microsecond=0)
+                cur.execute("""SELECT 1 FROM weather_snapshots WHERE zone_id = %s
+                    AND source = 'LIVE_V2' AND observed_at >= %s AND observed_at < %s LIMIT 1""",
+                    (zone_id, hour, hour + timedelta(hours=1)))
+                if cur.fetchone():
+                    return True
+                cur.execute(
+                    """
+                    INSERT INTO weather_snapshots (
+                        zone_id, observed_at, source, temp_c, humidity_pct,
+                        pressure_hpa, pressure_delta_3h, wind_speed_kmh, wind_gust_kmh,
+                        wind_dir_deg, rain_1h_mm, rain_24h_mm, rain_72h_mm,
+                        lightning_count_30km, cape_jkg, pm25, pm10, visibility_m,
+                        day_of_year, state_vector
+                    ) VALUES (
+                        %s, %s, 'LIVE_V2', %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        0, 0.0, %s, NULL, %s,
+                        %s, %s
                     )
-                    cur_ec = ecmwf.get("current", {})
-                    ec_hourly = ecmwf.get("hourly", {})
-                    hourly_times = ec_hourly.get("time", [])
-                    hourly_precip = ec_hourly.get("precipitation", [])
-                    pressures = ec_hourly.get("surface_pressure", [])
+                    """,
+                    (
+                        zone_id,
+                        art_now,
+                        temp_c,
+                        humidity_pct,
+                        pressure_hpa,
+                        pressure_delta,
+                        wind_speed,
+                        wind_gust,
+                        int(round(wind_dir)),
+                        rain_1h,
+                        float(rain_24h),
+                        float(rain_72h),
+                        pm25,
+                        vis_m,
+                        art_now.timetuple().tm_yday,
+                        Vector(vec),
+                    ),
+                )
+        return True
 
-                    past_end, _, pressure_delta = pressure_window(hourly_times, pressures, art_now)
-                    if pressure_delta is None:
-                        continue
-                    rain_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
-                    rain_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
-
-                    temp_c = float(cur_ec.get("temperature_2m", 20.0))
-                    humidity_pct = float(cur_ec.get("relative_humidity_2m", 60.0))
-                    pressure_hpa = float(cur_ec.get("surface_pressure", 1012.0))
-                    wind_speed = float(cur_ec.get("wind_speed_10m", 10.0))
-                    wind_gust = float(cur_ec.get("wind_gusts_10m", 15.0))
-                    wind_dir = float(cur_ec.get("wind_direction_10m", 225.0))
-                    rain_1h = float(cur_ec.get("precipitation", 0.0))
-                    pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
-                    vis_m = 4500.0 if pm25 > 35 else 8000.0 if pm25 > 20 else 10000.0
-
-                    vec = build_live_vector(
-                        zone_id=zone_id,
-                        temp_c=temp_c,
-                        humidity_pct=humidity_pct,
-                        pressure_hpa=pressure_hpa,
-                        pressure_delta_3h=pressure_delta,
-                        wind_speed_kmh=wind_speed,
-                        wind_gust_kmh=wind_gust,
-                        wind_dir_deg=wind_dir,
-                        rain_1h_mm=rain_1h,
-                        rain_24h_mm=float(rain_24h),
-                        rain_72h_mm=float(rain_72h),
-                        cape_jkg=0.0,
-                        pm25=pm25,
-                        visibility_m=vis_m,
-                        observed_at=art_now,
-                    )
-                    if vec is None:
-                        continue
-
-                    cur.execute(
-                        """
-                        INSERT INTO weather_snapshots (
-                            zone_id, observed_at, source, temp_c, humidity_pct,
-                            pressure_hpa, pressure_delta_3h, wind_speed_kmh, wind_gust_kmh,
-                            wind_dir_deg, rain_1h_mm, rain_24h_mm, rain_72h_mm,
-                            lightning_count_30km, cape_jkg, pm25, pm10, visibility_m,
-                            day_of_year, state_vector
-                        ) VALUES (
-                            %s, %s, 'LIVE_V2', %s, %s,
-                            %s, %s, %s, %s,
-                            %s, %s, %s, %s,
-                            0, 0.0, %s, NULL, %s,
-                            %s, %s
-                        )
-                        """,
-                        (
-                            zone_id,
-                            art_now,
-                            temp_c,
-                            humidity_pct,
-                            pressure_hpa,
-                            pressure_delta,
-                            wind_speed,
-                            wind_gust,
-                            int(round(wind_dir)),
-                            rain_1h,
-                            float(rain_24h),
-                            float(rain_72h),
-                            pm25,
-                            vis_m,
-                            art_now.timetuple().tm_yday,
-                            Vector(vec),
-                        ),
-                    )
-                    saved_zones.append(zone_id)
-            conn.commit()
-
+    for zone_id, reading in zip(ZONES, readings):
+        if isinstance(reading, BaseException):
+            continue
+        try:
+            if await asyncio.to_thread(persist, zone_id, *reading):
+                saved_zones.append(zone_id)
+        except (KeyError, ValueError, TypeError, psycopg.Error):
+            continue
+    complete = len(saved_zones) == len(ZONES)
+    if not complete:
+        response.status_code = 503
     return {
-        "status": "ok",
+        "status": "ok" if complete else "partial" if saved_zones else "error",
+        "missing_zones": sorted(set(ZONES) - set(saved_zones)),
         "saved_zones": saved_zones,
         "auto_events": 0,
         "observed_at": art_now.isoformat(),
@@ -426,7 +452,7 @@ async def get_dashboard(
                 get_metar_for_zone(client, zone_id, force_refresh=refresh),
             )
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Error consultando Open-Meteo: {exc}")
+            raise HTTPException(status_code=502, detail="Open-Meteo no disponible.")
 
     models_raw = [("ECMWF", ecmwf), ("GFS", gfs), ("ICON", icon)]
     models_out: List[Dict[str, Any]] = []
@@ -528,10 +554,8 @@ async def get_dashboard(
     gust_dir = deg_to_cardinal(float(cur_ec.get("wind_direction_10m", 225)))
 
     pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
-    vis_km = 4.5 if pm25 > 35 else 8.0 if pm25 > 20 else 10.0
-    if metar and metar.get("visibility_km") is not None:
-        vis_km = min(vis_km, float(metar["visibility_km"]))
-    air_status = "Humo / Bruma moderada" if pm25 > 35 else "Bruma leve" if pm25 > 20 else "Aire limpio"
+    vis_km = metar.get("visibility_km") if metar else None
+    air_status = "PM2.5 elevado" if pm25 > 35 else "PM2.5 moderado" if pm25 > 20 else "PM2.5 bajo"
 
     metar_raining = bool(metar and metar.get("is_raining"))
     metar_storm = bool(metar and metar.get("has_thunderstorm"))
@@ -554,12 +578,12 @@ async def get_dashboard(
         rain_72h_mm=float(precip_72h),
         cape_jkg=0.0,
         pm25=pm25,
-        visibility_m=vis_km * 1000.0,
+        visibility_m=vis_km * 1000.0 if vis_km is not None else None,
         observed_at=art_now,
     )
     if live_vec is not None:
         try:
-            suspension_predictions = predict_suspensions_from_analogs(zone_id, live_vec)
+            suspension_predictions = await asyncio.to_thread(predict_suspensions_from_analogs, zone_id, live_vec)
         except Exception as exc:
             print(f"[analog_engine] Usando reglas meteorológicas ({type(exc).__name__})")
 
@@ -692,21 +716,6 @@ async def get_dashboard(
         "map_layers": {
             "radar_live": {
                 "active": True,
-                "max_dbz": (
-                    52
-                    if max(rains) > 15 or live_storm_active
-                    else 32
-                    if max(rains) > 2 or live_precip_active
-                    else 10
-                ),
-                "cell_label": (
-                    "Tormenta activa / inminente"
-                    if live_storm_active
-                    else "Precipitación detectada"
-                    if live_precip_active or max(rains) > 2
-                    else "Sin eco severo"
-                ),
-                "movement": f"{gust_dir} ({int(gust_val * 0.6)} km/h)",
             },
             "lightning": osint_layers["lightning"],
             "air_quality_smoke": {"active": False, "pm25": pm25, "status": air_status},
