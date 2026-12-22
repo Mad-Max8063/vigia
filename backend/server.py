@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 from pgvector import Vector
 
 from backend.feedback import router as feedback_router
+from backend.hydro import router as hydro_router
 from backend.ai_analyst import generate_tactical_analysis
 from backend.analog_engine import DATABASE_URL, build_live_vector, predict_suspensions_from_analogs
 from pgvector.psycopg import register_vector
@@ -24,6 +25,7 @@ _DASHBOARD_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
 app = FastAPI(title="VigIA API", version="0.1.0")
 app.include_router(feedback_router)
+app.include_router(hydro_router)
 
 _DEFAULT_ORIGINS = [
     "https://vigia-dashboard-two.vercel.app",

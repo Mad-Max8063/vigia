@@ -1,6 +1,7 @@
 import { play } from '../sound';
 import L from 'leaflet';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Hydro } from './Hydro';
 import type {
   HourlyForecastPoint,
   MapLayers,
@@ -16,6 +17,7 @@ export interface LayerToggleState {
   lightning: boolean;
   air_quality_smoke: boolean;
   public_cameras: boolean;
+  hydro: boolean;
 }
 
 interface RainViewerFrame {
@@ -84,6 +86,11 @@ const LAYER_META: {
     label: 'Cámaras',
     activeClass: 'border-[#F8FAFC]/40 bg-[#F8FAFC]/10 text-[#F8FAFC]',
   },
+  {
+    key: 'hydro',
+    label: 'Hidro',
+    activeClass: 'border-[#58c4b6]/60 bg-[#58c4b6]/15 text-[#72d8c7]',
+  },
 ];
 
 function formatFrameLabel(
@@ -148,6 +155,7 @@ export function TacticalMap({
   });
   const redrawSimRef = useRef<(() => void) | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const [mapInstance, setMapInstance] = useState<L.Map | null>(null);
   const cloudsLayerRef = useRef<L.TileLayer | null>(null);
   const radarLayerRef = useRef<L.TileLayer | null>(null);
   const overlayGroupRef = useRef<L.LayerGroup | null>(null);
@@ -159,6 +167,7 @@ export function TacticalMap({
     lightning: true,
     air_quality_smoke: false,
     public_cameras: false,
+    hydro: false,
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedCam = layers.public_cameras.pins.find((pin) => pin.id === selectedId);
@@ -219,10 +228,12 @@ export function TacticalMap({
 
     overlayGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
+    setMapInstance(map);
 
     return () => {
       map.remove();
       mapRef.current = null;
+      setMapInstance(null);
       cloudsLayerRef.current = null;
       radarLayerRef.current = null;
       overlayGroupRef.current = null;
@@ -730,7 +741,7 @@ export function TacticalMap({
   }
 
   function toggleLayer(key: keyof LayerToggleState) {
-    void play('layer');
+    if (key !== 'hydro') void play('layer');
     if (key === 'radar_live') {
       setIsPlaying(false);
       setFrameIndex(Math.max(0, radarFrames.length - 1));
@@ -894,6 +905,13 @@ export function TacticalMap({
             </p>
           </div>
         )}
+        {activeLayers.hydro && history && !activeLayers.simulation && (
+          <p className="text-xs">Volvé al vivo para consultar Hidro.</p>
+        )}
+        <Hydro
+          map={mapInstance}
+          active={activeLayers.hydro && !activeLayers.simulation && !history}
+        />
         {activeLayers.public_cameras && !activeLayers.simulation && (
           <div>
             <div className="flex flex-wrap items-center gap-2">

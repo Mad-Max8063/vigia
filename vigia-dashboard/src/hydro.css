@@ -1,0 +1,360 @@
+.hydro-panel {
+  border: 1px solid var(--line, #285056);
+  border-radius: 7px;
+  background: var(--panel, #0c2125);
+  color: var(--ink, #f2f4ee);
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.hydro-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  border-bottom: 1px solid var(--line, #285056);
+  padding-bottom: 8px;
+}
+
+.hydro-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.hydro-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink, #f2f4ee);
+  margin: 0;
+}
+
+.hydro-tag {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--accent, #72d8c7);
+  border: 1px solid var(--line, #285056);
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+
+.hydro-disclaimer {
+  margin: 4px 0 0;
+  color: var(--muted, #a8bfbd);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.hydro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.hydro-link,
+.hydro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line, #285056);
+  background: var(--control, #122d32);
+  color: var(--ink, #f2f4ee);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.hydro-link:hover,
+.hydro-btn:hover {
+  border-color: var(--accent, #72d8c7);
+  color: var(--accent, #72d8c7);
+}
+
+.hydro-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.hydro-card {
+  border: 1px solid var(--line, #285056);
+  border-radius: 7px;
+  background: var(--paper, #07171a);
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hydro-card[data-selected='true'] {
+  border-color: var(--accent, #72d8c7);
+  box-shadow: inset 0 2px 0 var(--accent, #72d8c7);
+}
+
+.hydro-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+
+.hydro-station-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink, #f2f4ee);
+  margin: 0;
+}
+
+.hydro-station-var {
+  font-size: 12px;
+  color: var(--muted, #a8bfbd);
+  margin: 2px 0 0;
+}
+
+.hydro-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #285056);
+  padding: 2px 8px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.hydro-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #94a3b8;
+}
+
+.hydro-status[data-status='fresh'] {
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #34d399;
+}
+
+.hydro-status[data-status='fresh'] .hydro-status-dot {
+  background: #10b981;
+}
+
+.hydro-status[data-status='stale'] {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+}
+
+.hydro-status[data-status='stale'] .hydro-status-dot {
+  background: #f59e0b;
+}
+
+.hydro-status[data-status='unavailable'] {
+  border-color: rgba(148, 163, 184, 0.45);
+  color: var(--muted, #a8bfbd);
+}
+
+.hydro-reading-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.hydro-value {
+  font-family: var(--font-mono, monospace);
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--ink, #f2f4ee);
+  line-height: 1.15;
+}
+
+.hydro-value-unavailable {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted, #a8bfbd);
+}
+
+.hydro-time {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--muted, #a8bfbd);
+}
+
+.hydro-chart-wrap {
+  display: grid;
+  gap: 6px;
+}
+
+.hydro-chart-box {
+  border: 1px solid var(--line, #285056);
+  border-radius: 6px;
+  background: var(--panel, #0c2125);
+  padding: 6px 6px 4px;
+  outline: none;
+}
+
+.hydro-chart-box:focus-visible {
+  outline: 2px solid var(--accent, #72d8c7);
+  outline-offset: 2px;
+}
+
+.hydro-svg {
+  display: block;
+  width: 100%;
+  height: 78px;
+  overflow: visible;
+}
+
+.hydro-axis-line {
+  stroke: var(--line, #285056);
+  stroke-width: 1;
+}
+
+.hydro-zero-line {
+  stroke: var(--muted, #a8bfbd);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.65;
+}
+
+.hydro-series-line {
+  fill: none;
+  stroke: var(--accent, #72d8c7);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hydro-series-point {
+  fill: var(--accent, #72d8c7);
+  cursor: pointer;
+}
+
+.hydro-series-point[data-active='true'] {
+  fill: var(--ink, #f2f4ee);
+  stroke: var(--accent, #72d8c7);
+  stroke-width: 2;
+}
+
+.hydro-bar {
+  fill: var(--accent, #72d8c7);
+  cursor: pointer;
+}
+
+.hydro-bar[data-zero='true'] {
+  fill: var(--muted, #a8bfbd);
+  opacity: 0.55;
+}
+
+.hydro-bar[data-active='true'] {
+  fill: var(--ink, #f2f4ee);
+  stroke: var(--accent, #72d8c7);
+  stroke-width: 1.5;
+  opacity: 1;
+}
+
+.hydro-chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted, #a8bfbd);
+}
+
+.hydro-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hydro-step-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--line, #285056);
+  background: var(--control, #122d32);
+  color: var(--ink, #f2f4ee);
+  font-family: var(--font-mono, monospace);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.hydro-step-btn:hover:not(:disabled) {
+  border-color: var(--accent, #72d8c7);
+  color: var(--accent, #72d8c7);
+}
+
+.hydro-point-readout {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--ink, #f2f4ee);
+  overflow-wrap: anywhere;
+}
+
+.hydro-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  border-top: 1px solid var(--line, #285056);
+  padding-top: 6px;
+  font-size: 12px;
+  color: var(--muted, #a8bfbd);
+}
+
+.hydro-inline-link {
+  color: var(--accent, #72d8c7);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.hydro-empty {
+  font-size: 12px;
+  color: var(--muted, #a8bfbd);
+  margin: 2px 0;
+}
+
+.vigia-hydro-label {
+  background: rgba(7, 23, 26, 0.94);
+  border: 1px solid rgba(114, 216, 199, 0.55);
+  border-radius: 6px;
+  color: #f2f4ee;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  padding: 2px 7px;
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+.vigia-hydro-label::before {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .hydro-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hydro-link,
+  .hydro-btn,
+  .hydro-step-btn {
+    min-height: 44px;
+  }
+}
