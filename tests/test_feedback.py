@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 from fastapi.testclient import TestClient
+from backend import feedback as feedback_mod
 from backend.server import app
 
 URL = "/api/v1/feedback"
@@ -19,6 +20,7 @@ class FeedbackTests(unittest.TestCase):
         self.client = TestClient(app)
         self.enterContext(patch.dict(os.environ, REPORT_ADMIN_KEY="test", VERCEL_ENV="production", VIGIA_READ_ONLY="0"))
         self.db = self.enterContext(patch("backend.feedback.psycopg.connect"))
+        self.enterContext(patch.object(feedback_mod, "_SCHEMA_READY", False))
 
     def test_private_and_read_only(self):
         self.assertEqual(self.client.get(URL).status_code, 405)
@@ -45,3 +47,11 @@ class FeedbackTests(unittest.TestCase):
         args = conn.execute.call_args.args[1]
         self.assertIsNone(args[7])
         self.assertEqual(args[8].obj["hours"][0]["rain_mm"], 1.2)
+
+    def test_schema_initialized_once_without_check_header(self):
+        conn = self.db.return_value.__enter__.return_value
+        conn.execute.return_value.fetchone.return_value = (0,)
+        self.assertEqual(self.client.post(URL, json=sample()).json(), {"saved": True})
+        self.assertEqual(self.client.post(URL, json=sample()).json(), {"saved": True})
+        schema_calls = [c for c in conn.execute.call_args_list if "CREATE TABLE IF NOT EXISTS" in c.args[0]]
+        self.assertEqual(len(schema_calls), 1)

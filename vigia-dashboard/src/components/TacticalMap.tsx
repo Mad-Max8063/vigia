@@ -205,12 +205,14 @@ export function TacticalMap({
     : null;
   const activeCloudTileUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_Band13_Clean_Infrared/default/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png?_t=${cloudRefreshEpoch}-${refreshNonce}`;
 
+  const initialCenterRef = useRef<[number, number]>([lat, lon]);
+
   // Inicializar mapa Leaflet una sola vez
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
-      center: [lat, lon],
+      center: initialCenterRef.current,
       zoom: 10,
       minZoom: 6,
       maxZoom: 15,
@@ -308,18 +310,20 @@ export function TacticalMap({
   }, []);
 
   // Sincronizar capa Simulación con el switch LIVE / +1h..+6h (y frenar Play al volver a 0)
-  useEffect(() => {
+  const [prevForecastOffset, setPrevForecastOffset] = useState(forecastOffsetHours);
+  if (prevForecastOffset !== forecastOffsetHours) {
+    setPrevForecastOffset(forecastOffsetHours);
     setIsPlaying(false);
-    if (forecastOffsetHours === 0) {
-      setActiveLayers((prev) =>
-        prev.simulation ? { ...prev, simulation: false } : prev
-      );
-    } else {
-      setActiveLayers((prev) =>
-        prev.simulation ? prev : { ...prev, simulation: true }
-      );
-    }
-  }, [forecastOffsetHours]);
+    setActiveLayers((prev) =>
+      forecastOffsetHours === 0
+        ? prev.simulation
+          ? { ...prev, simulation: false }
+          : prev
+        : prev.simulation
+          ? prev
+          : { ...prev, simulation: true }
+    );
+  }
 
   // Actualizar objetivos del simulador sin reiniciar ni hacer saltar el canvas cuando Play avanza +1h..+6h
   useEffect(() => {

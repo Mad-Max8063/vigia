@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from backend.analog_engine import DATABASE_URL
 
 router = APIRouter()
+_SCHEMA_READY = False
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS public.vigia_feedback (
     id uuid PRIMARY KEY,
@@ -76,11 +77,13 @@ def submit_feedback(data: Feedback, request: Request):
     address = address or (request.client.host if request.client else "unknown")
     hour = datetime.now(timezone.utc).strftime("%Y%m%d%H")
     bucket = hmac.digest(secret.encode(), f"feedback:{hour}:{address}".encode(), "sha256").hex()
+    global _SCHEMA_READY
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
-            if check is not None:
+            if check is not None or not _SCHEMA_READY:
                 conn.execute(SCHEMA)
                 conn.commit()
+                _SCHEMA_READY = True
             with conn.transaction(force_rollback=check is not None):
                 conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (bucket,))
                 count = conn.execute(

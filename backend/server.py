@@ -445,197 +445,198 @@ async def get_dashboard(
 
     lat, lon = zone_info["coords"]
 
-    async with httpx.AsyncClient() as client:
+    client = httpx.AsyncClient()
+    async with client:
         try:
-            ecmwf, gfs, icon, air, nowcast, metar = await asyncio.gather(
+            ecmwf, gfs, icon, air, nowcast, metar, osint_layers = await asyncio.gather(
                 fetch_open_meteo_model(client, lat, lon, "ecmwf_ifs025"),
                 fetch_open_meteo_model(client, lat, lon, "gfs_seamless"),
                 fetch_open_meteo_model(client, lat, lon, "icon_seamless"),
                 fetch_air_quality(client, lat, lon),
                 fetch_open_meteo_nowcast(client, lat, lon),
                 get_metar_for_zone(client, zone_id, force_refresh=refresh),
+                get_osint_layers(client, lat, lon),
             )
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail="Open-Meteo no disponible.")
 
-    models_raw = [("ECMWF", ecmwf), ("GFS", gfs), ("ICON", icon)]
-    models_out: List[Dict[str, Any]] = []
-    rains, gusts = [], []
+        models_raw = [("ECMWF", ecmwf), ("GFS", gfs), ("ICON", icon)]
+        models_out: List[Dict[str, Any]] = []
+        rains, gusts = [], []
 
-    for name, payload in models_raw:
-        cur = payload.get("current", {})
-        if cur.get("precipitation") is None or cur.get("wind_gusts_10m") is None:
-            raise HTTPException(502, f"Faltan datos actuales de {name}.")
-        rain = round(float(cur["precipitation"]), 1)
-        gust = round(float(cur.get("wind_gusts_10m", 0.0)), 0)
-        rains.append(rain)
-        gusts.append(gust)
-        models_out.append({
-            "name": name,
-            "rain_mmh": rain,
-            "gusts_kmh": int(gust),
-            "agreement": "high",  # Se recalcula abajo
-        })
-
-    # Consenso simple basado en dispersión de lluvia y ráfagas
-    rain_spread = max(rains) - min(rains)
-    gust_spread = max(gusts) - min(gusts)
-    confidence = max(40, min(98, int(100 - (rain_spread * 3 + gust_spread * 0.8))))
-
-    for m in models_out:
-        rain_diff = abs(m["rain_mmh"] - sum(rains) / len(rains))
-        gust_diff = abs(m["gusts_kmh"] - sum(gusts) / len(gusts))
-        m["agreement"] = (
-            "high" if rain_diff < 3 and gust_diff < 10
-            else "medium" if rain_diff < 8 and gust_diff < 20 else "low"
-        )
-
-    # Variables críticas desde ECMWF (referencia principal)
-    ec_hourly = ecmwf.get("hourly", {})
-    pressures = ec_hourly.get("surface_pressure", [])
-    hourly_precip = ec_hourly.get("precipitation", [])
-    hourly_times = ec_hourly.get("time", [])
-    hourly_clouds = ec_hourly.get("cloud_cover", [])
-    hourly_gusts = ec_hourly.get("wind_gusts_10m", [])
-    hourly_codes = ec_hourly.get("weather_code", [])
-
-    art_now = datetime.now(timezone(timedelta(hours=-3)))
-    past_end, recent_pressures, pressure_delta = pressure_window(hourly_times, pressures, art_now)
-    if not past_end:
-        raise HTTPException(502, "Falta la hora actual en el pronóstico.")
-    now_idx = past_end - 1
-    precip_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
-    precip_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
-
-    forecast_next_6h: List[Dict[str, Any]] = []
-    if hourly_times:
-        for step in range(6):
-            idx = now_idx + step
-            if idx >= len(hourly_times):
-                break
-            raw_t = hourly_times[idx]
-            label = "Ahora" if step == 0 else raw_t[-5:]
-            w_code = int(hourly_codes[idx]) if idx < len(hourly_codes) and hourly_codes[idx] is not None else None
-            forecast_next_6h.append({
-                "time": raw_t,
-                "label": label,
-                "cloud_cover_pct": int(round(float(hourly_clouds[idx] or 0))) if idx < len(hourly_clouds) else 0,
-                "rain_mm": round(float(hourly_precip[idx] or 0.0), 1) if idx < len(hourly_precip) else 0.0,
-                "gusts_kmh": int(round(float(hourly_gusts[idx] or 0))) if idx < len(hourly_gusts) else 0,
-                "pressure_hpa": round(float(pressures[idx] or 1012.0), 1) if idx < len(pressures) else 1012.0,
-                "weather_code": w_code,
-                "weather_label": wmo_code_label(w_code),
+        for name, payload in models_raw:
+            cur = payload.get("current", {})
+            if cur.get("precipitation") is None or cur.get("wind_gusts_10m") is None:
+                raise HTTPException(502, f"Faltan datos actuales de {name}.")
+            rain = round(float(cur["precipitation"]), 1)
+            gust = round(float(cur.get("wind_gusts_10m", 0.0)), 0)
+            rains.append(rain)
+            gusts.append(gust)
+            models_out.append({
+                "name": name,
+                "rain_mmh": rain,
+                "gusts_kmh": int(gust),
+                "agreement": "high",  # Se recalcula abajo
             })
 
-    # Procesar nowcast 15-min (best_match) para detectar lloviznas y tormentas convectivas en las próximas 2h
-    nc_cur = nowcast.get("current", {}) if isinstance(nowcast, dict) else {}
-    nc_15 = nowcast.get("minutely_15", {}) if isinstance(nowcast, dict) else {}
-    nc_times = nc_15.get("time", []) or []
-    nc_precips = nc_15.get("precipitation", []) or []
-    nc_codes = nc_15.get("weather_code", []) or []
+        # Consenso simple basado en dispersión de lluvia y ráfagas
+        rain_spread = max(rains) - min(rains)
+        gust_spread = max(gusts) - min(gusts)
+        confidence = max(40, min(98, int(100 - (rain_spread * 3 + gust_spread * 0.8))))
 
-    cur_wmo_raw = nc_cur.get("weather_code", ecmwf.get("current", {}).get("weather_code"))
-    cur_wmo_code = int(cur_wmo_raw) if cur_wmo_raw is not None else None
-    cur_wmo_label = wmo_code_label(cur_wmo_code)
-    nc_rain_2h = round(sum(float(p) for p in nc_precips if p is not None), 1)
-    nc_valid_codes = [int(c) for c in nc_codes if c is not None]
-    nc_max_code = max(nc_valid_codes) if nc_valid_codes else cur_wmo_code
-    nc_has_storm = any(c >= 95 for c in nc_valid_codes) or (cur_wmo_code is not None and cur_wmo_code >= 95)
-    nc_has_rain = (
-        any(c >= 51 for c in nc_valid_codes)
-        or (cur_wmo_code is not None and cur_wmo_code >= 51)
-        or nc_rain_2h >= 0.2
-    )
-    nc_first_rain_time = None
-    for t_val, p_val, c_val in zip(nc_times, nc_precips, nc_codes):
-        if (c_val is not None and int(c_val) >= 51) or (p_val is not None and float(p_val) >= 0.1):
-            nc_first_rain_time = str(t_val)[-5:]
-            break
+        for m in models_out:
+            rain_diff = abs(m["rain_mmh"] - sum(rains) / len(rains))
+            gust_diff = abs(m["gusts_kmh"] - sum(gusts) / len(gusts))
+            m["agreement"] = (
+                "high" if rain_diff < 3 and gust_diff < 10
+                else "medium" if rain_diff < 8 and gust_diff < 20 else "low"
+            )
 
-    cur_ec = ecmwf.get("current", {})
-    metar_gust = metar.get("gusts_kmh") if metar else None
-    gust_val = int(round(max(gusts + ([metar_gust] if metar_gust else []))))
-    gust_dir = deg_to_cardinal(float(cur_ec.get("wind_direction_10m", 225)))
+        # Variables críticas desde ECMWF (referencia principal)
+        ec_hourly = ecmwf.get("hourly", {})
+        pressures = ec_hourly.get("surface_pressure", [])
+        hourly_precip = ec_hourly.get("precipitation", [])
+        hourly_times = ec_hourly.get("time", [])
+        hourly_clouds = ec_hourly.get("cloud_cover", [])
+        hourly_gusts = ec_hourly.get("wind_gusts_10m", [])
+        hourly_codes = ec_hourly.get("weather_code", [])
 
-    pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
-    vis_km = metar.get("visibility_km") if metar else None
-    air_status = "PM2.5 elevado" if pm25 > 35 else "PM2.5 moderado" if pm25 > 20 else "PM2.5 bajo"
+        art_now = datetime.now(timezone(timedelta(hours=-3)))
+        past_end, recent_pressures, pressure_delta = pressure_window(hourly_times, pressures, art_now)
+        if not past_end:
+            raise HTTPException(502, "Falta la hora actual en el pronóstico.")
+        now_idx = past_end - 1
+        precip_24h = sum(p for p in hourly_precip[max(0, past_end - 24):past_end] if p is not None)
+        precip_72h = sum(p for p in hourly_precip[max(0, past_end - 72):past_end] if p is not None)
 
-    metar_raining = bool(metar and metar.get("is_raining"))
-    metar_storm = bool(metar and metar.get("has_thunderstorm"))
-    live_precip_active = metar_raining or (cur_wmo_code is not None and cur_wmo_code >= 51) or max(rains) > 0.2
-    live_storm_active = metar_storm or nc_has_storm
+        forecast_next_6h: List[Dict[str, Any]] = []
+        if hourly_times:
+            for step in range(6):
+                idx = now_idx + step
+                if idx >= len(hourly_times):
+                    break
+                raw_t = hourly_times[idx]
+                label = "Ahora" if step == 0 else raw_t[-5:]
+                w_code = int(hourly_codes[idx]) if idx < len(hourly_codes) and hourly_codes[idx] is not None else None
+                forecast_next_6h.append({
+                    "time": raw_t,
+                    "label": label,
+                    "cloud_cover_pct": int(round(float(hourly_clouds[idx] or 0))) if idx < len(hourly_clouds) else 0,
+                    "rain_mm": round(float(hourly_precip[idx] or 0.0), 1) if idx < len(hourly_precip) else 0.0,
+                    "gusts_kmh": int(round(float(hourly_gusts[idx] or 0))) if idx < len(hourly_gusts) else 0,
+                    "pressure_hpa": round(float(pressures[idx] or 1012.0), 1) if idx < len(pressures) else 1012.0,
+                    "weather_code": w_code,
+                    "weather_label": wmo_code_label(w_code),
+                })
 
-    # Predicción por análogos históricos ERA5 en pgvector (antes de Gemini para cruzarla en el análisis)
-    suspension_predictions: List[Dict[str, Any]] = []
-    live_vec = build_live_vector(
-        zone_id=zone_id,
-        temp_c=float(cur_ec.get("temperature_2m", 20.0)),
-        humidity_pct=float(cur_ec.get("relative_humidity_2m", 60.0)),
-        pressure_hpa=float(cur_ec.get("surface_pressure", recent_pressures[-1] if recent_pressures else 1012.0)),
-        pressure_delta_3h=pressure_delta,
-        wind_speed_kmh=float(cur_ec.get("wind_speed_10m", 10.0)),
-        wind_gust_kmh=float(gust_val),
-        wind_dir_deg=float(cur_ec.get("wind_direction_10m", 225.0)),
-        rain_1h_mm=float(cur_ec.get("precipitation", 0.0)),
-        rain_24h_mm=float(precip_24h),
-        rain_72h_mm=float(precip_72h),
-        cape_jkg=0.0,
-        pm25=pm25,
-        visibility_m=vis_km * 1000.0 if vis_km is not None else None,
-        observed_at=art_now,
-    )
-    if live_vec is not None:
-        try:
-            suspension_predictions = await asyncio.to_thread(predict_suspensions_from_analogs, zone_id, live_vec)
-        except Exception as exc:
-            print(f"[analog_engine] Usando reglas meteorológicas ({type(exc).__name__})")
+        # Procesar nowcast 15-min (best_match) para detectar lloviznas y tormentas convectivas en las próximas 2h
+        nc_cur = nowcast.get("current", {}) if isinstance(nowcast, dict) else {}
+        nc_15 = nowcast.get("minutely_15", {}) if isinstance(nowcast, dict) else {}
+        nc_times = nc_15.get("time", []) or []
+        nc_precips = nc_15.get("precipitation", []) or []
+        nc_codes = nc_15.get("weather_code", []) or []
 
-    if not suspension_predictions:
-        suspension_predictions = [
-            {
-                "id": "flights_aep",
-                "activity": "Vuelos en la zona",
-                "severity": "red" if gust_val > 75 else "orange" if gust_val > 55 else "yellow" if gust_val > 35 else "green",
-                "source_type": "live_heuristic",
-                "probability_pct": None,
-                "label": "Ráfagas",
-                "lead_time_min": None,
-                "evidence": f"Ráfagas de hasta {gust_val} km/h",
-            },
-            {
-                "id": "outdoor_events",
-                "activity": "Eventos / Fútbol al aire libre",
-                "severity": "red" if max(rains) > 20 else "orange" if max(rains) > 8 else "green",
-                "source_type": "live_heuristic",
-                "probability_pct": None,
-                "label": "Lluvia actual",
-                "lead_time_min": None,
-                "evidence": f"Lluvia máxima entre modelos de {max(rains)} mm/h",
-            },
-            {
-                "id": "transport_flood",
-                "activity": "Transporte / Anegamientos",
-                "severity": "orange" if precip_72h > 80 else "yellow" if precip_72h > 40 else "green",
-                "source_type": "live_heuristic",
-                "probability_pct": None,
-                "label": "Acumulado",
-                "lead_time_min": None,
-                "evidence": f"Lluvia acumulada 72h: {round(precip_72h, 1)} mm",
-            },
-        ]
+        cur_wmo_raw = nc_cur.get("weather_code", ecmwf.get("current", {}).get("weather_code"))
+        cur_wmo_code = int(cur_wmo_raw) if cur_wmo_raw is not None else None
+        cur_wmo_label = wmo_code_label(cur_wmo_code)
+        nc_rain_2h = round(sum(float(p) for p in nc_precips if p is not None), 1)
+        nc_valid_codes = [int(c) for c in nc_codes if c is not None]
+        nc_max_code = max(nc_valid_codes) if nc_valid_codes else cur_wmo_code
+        nc_has_storm = any(c >= 95 for c in nc_valid_codes) or (cur_wmo_code is not None and cur_wmo_code >= 95)
+        nc_has_rain = (
+            any(c >= 51 for c in nc_valid_codes)
+            or (cur_wmo_code is not None and cur_wmo_code >= 51)
+            or nc_rain_2h >= 0.2
+        )
+        nc_first_rain_time = None
+        for t_val, p_val, c_val in zip(nc_times, nc_precips, nc_codes):
+            if (c_val is not None and int(c_val) >= 51) or (p_val is not None and float(p_val) >= 0.1):
+                nc_first_rain_time = str(t_val)[-5:]
+                break
 
-    fallback_alert_level = (
-        "yellow"
-        if gust_val > 50 or max(rains) > 10 or live_storm_active
-        else "green"
-    )
-    fallback_alert_summary = (
-        "Actividad convectiva o ráfagas detectadas en estaciones/nowcast 15 min."
-        if fallback_alert_level == "yellow"
-        else "Sin alertas oficiales activas para la zona seleccionada."
-    )
-    async with httpx.AsyncClient() as ext_client:
+        cur_ec = ecmwf.get("current", {})
+        metar_gust = metar.get("gusts_kmh") if metar else None
+        gust_val = int(round(max(gusts + ([metar_gust] if metar_gust else []))))
+        gust_dir = deg_to_cardinal(float(cur_ec.get("wind_direction_10m", 225)))
+
+        pm25 = round(float(air.get("current", {}).get("pm2_5", 12.0)), 1)
+        vis_km = metar.get("visibility_km") if metar else None
+        air_status = "PM2.5 elevado" if pm25 > 35 else "PM2.5 moderado" if pm25 > 20 else "PM2.5 bajo"
+
+        metar_raining = bool(metar and metar.get("is_raining"))
+        metar_storm = bool(metar and metar.get("has_thunderstorm"))
+        live_precip_active = metar_raining or (cur_wmo_code is not None and cur_wmo_code >= 51) or max(rains) > 0.2
+        live_storm_active = metar_storm or nc_has_storm
+
+        # Predicción por análogos históricos ERA5 en pgvector (antes de Gemini para cruzarla en el análisis)
+        suspension_predictions: List[Dict[str, Any]] = []
+        live_vec = build_live_vector(
+            zone_id=zone_id,
+            temp_c=float(cur_ec.get("temperature_2m", 20.0)),
+            humidity_pct=float(cur_ec.get("relative_humidity_2m", 60.0)),
+            pressure_hpa=float(cur_ec.get("surface_pressure", recent_pressures[-1] if recent_pressures else 1012.0)),
+            pressure_delta_3h=pressure_delta,
+            wind_speed_kmh=float(cur_ec.get("wind_speed_10m", 10.0)),
+            wind_gust_kmh=float(gust_val),
+            wind_dir_deg=float(cur_ec.get("wind_direction_10m", 225.0)),
+            rain_1h_mm=float(cur_ec.get("precipitation", 0.0)),
+            rain_24h_mm=float(precip_24h),
+            rain_72h_mm=float(precip_72h),
+            cape_jkg=0.0,
+            pm25=pm25,
+            visibility_m=vis_km * 1000.0 if vis_km is not None else None,
+            observed_at=art_now,
+        )
+        if live_vec is not None:
+            try:
+                suspension_predictions = await asyncio.to_thread(predict_suspensions_from_analogs, zone_id, live_vec)
+            except Exception as exc:
+                print(f"[analog_engine] Usando reglas meteorológicas ({type(exc).__name__})")
+
+        if not suspension_predictions:
+            suspension_predictions = [
+                {
+                    "id": "flights_aep",
+                    "activity": "Vuelos en la zona",
+                    "severity": "red" if gust_val > 75 else "orange" if gust_val > 55 else "yellow" if gust_val > 35 else "green",
+                    "source_type": "live_heuristic",
+                    "probability_pct": None,
+                    "label": "Ráfagas",
+                    "lead_time_min": None,
+                    "evidence": f"Ráfagas de hasta {gust_val} km/h",
+                },
+                {
+                    "id": "outdoor_events",
+                    "activity": "Eventos / Fútbol al aire libre",
+                    "severity": "red" if max(rains) > 20 else "orange" if max(rains) > 8 else "green",
+                    "source_type": "live_heuristic",
+                    "probability_pct": None,
+                    "label": "Lluvia actual",
+                    "lead_time_min": None,
+                    "evidence": f"Lluvia máxima entre modelos de {max(rains)} mm/h",
+                },
+                {
+                    "id": "transport_flood",
+                    "activity": "Transporte / Anegamientos",
+                    "severity": "orange" if precip_72h > 80 else "yellow" if precip_72h > 40 else "green",
+                    "source_type": "live_heuristic",
+                    "probability_pct": None,
+                    "label": "Acumulado",
+                    "lead_time_min": None,
+                    "evidence": f"Lluvia acumulada 72h: {round(precip_72h, 1)} mm",
+                },
+            ]
+
+        fallback_alert_level = (
+            "yellow"
+            if gust_val > 50 or max(rains) > 10 or live_storm_active
+            else "green"
+        )
+        fallback_alert_summary = (
+            "Actividad convectiva o ráfagas detectadas en estaciones/nowcast 15 min."
+            if fallback_alert_level == "yellow"
+            else "Sin alertas oficiales activas para la zona seleccionada."
+        )
         ai_context = {
             "zone": zone_info["name"],
             "observed_at": art_now.strftime("%Y-%m-%d %H:%M ART"),
@@ -690,17 +691,16 @@ async def get_dashboard(
                 for p in forecast_next_6h
             ],
         }
-        smn_cap_alert, osint_layers, ai_analysis = await asyncio.gather(
+        smn_cap_alert, ai_analysis = await asyncio.gather(
             get_alert_for_coord(
-                ext_client,
+                client,
                 lat,
                 lon,
                 fallback_level=fallback_alert_level,
                 fallback_summary=fallback_alert_summary,
             ),
-            get_osint_layers(ext_client, lat, lon),
             generate_tactical_analysis(
-                ext_client,
+                client,
                 zone_id,
                 ai_context,
                 force_refresh=refresh,

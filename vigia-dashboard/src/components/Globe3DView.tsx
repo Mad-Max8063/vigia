@@ -87,6 +87,7 @@ export function Globe3DView({
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container) return;
+    let cancelled = false;
 
     const sources: Record<string, maplibregl.SourceSpecification> = {
       'esri-sat': {
@@ -308,12 +309,16 @@ export function Globe3DView({
         attributionControl: { compact: true },
       });
     } catch (err) {
-      setWebglError(
+      const message =
         err instanceof Error
           ? err.message
-          : 'Tu navegador no tiene WebGL habilitado para la vista 3D.'
-      );
-      return;
+          : 'Tu navegador no tiene WebGL habilitado para la vista 3D.';
+      queueMicrotask(() => {
+        if (!cancelled) setWebglError(message);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
 
     map.addControl(
@@ -343,6 +348,7 @@ export function Globe3DView({
     mapRef.current = map;
 
     return () => {
+      cancelled = true;
       window.clearTimeout(flyTimeout);
       window.cancelAnimationFrame(orbitRafRef.current);
       map.remove();

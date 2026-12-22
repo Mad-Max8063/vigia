@@ -257,8 +257,7 @@ export function App() {
 
   // Carga inicial + auto-refresh cada 2 minutos + refresco inmediato al volver a la pestaña
   useEffect(() => {
-    setStatus('loading');
-    loadDashboard();
+    const initialTimer = window.setTimeout(() => void loadDashboard(), 0);
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -279,6 +278,7 @@ export function App() {
     window.addEventListener('focus', handleResume);
 
     return () => {
+      window.clearTimeout(initialTimer);
       activeControllerRef.current?.abort();
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleResume);
@@ -477,6 +477,7 @@ export function App() {
               value={selectedZone}
               onChange={(event) => {
                 setSimulation(0); setHistory(false); setForecastOffsetHours(0);
+                setStatus('loading');
                 setSelectedZone(event.target.value as ZoneName);
                 void play('zone');
               }}
