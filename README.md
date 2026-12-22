@@ -6,6 +6,7 @@ Dashboard **open-source y transparente** de clima en vivo para el **AMBA** (`AMB
 - **Health check:** https://vigia-dashboard-two.vercel.app/health
 - **Repositorio público:** https://github.com/Mad-Max8063/vigia
 - **Autor:** Max Devs Solutions (`https://maxdevssolutions.com/`)
+- **¿Querés colaborar?** Mirá [en qué podés ayudar](#sumate-a-colaborar), [CONTRIBUTING.md](CONTRIBUTING.md) y los [issues abiertos](https://github.com/Mad-Max8063/vigia/issues).
 
 > **Aviso de seguridad y transparencia:** VigIA complementa con modelos numéricos, satélite, radar y memoria histórica, pero **no reemplaza** al Servicio Meteorológico Nacional (https://www.smn.gob.ar/alertas) ni a Defensa Civil (**103** / **911**). Cuando el feed CAP del SMN no responde, VigIA **nunca muestra un falso "SIN ALERTAS"**: informa `SMN NO VERIFICADO` con acceso directo al sitio oficial.
 
@@ -23,6 +24,9 @@ Dashboard **open-source y transparente** de clima en vivo para el **AMBA** (`AMB
    - **Capa `Simulación` (exclusiva):** visualización sintética estilo **SINARAME ZH MAX [dBZ]** georreferenciada (acompaña pan y zoom), guiada por viento real, `cloud_cover` y `rain_mm`. Solo anima al apretar **Play** e incluye el aviso explícito *"Estimación visual · no oficial SMN"*.
    - **Botón `Vista 3D`:** globo 3D nativo con **MapLibre GL** (satélite Esri World Imagery, nubes GOES-East, radar RainViewer y anillos/cámaras del AMBA) sin salir de VigIA.
 5. **Alertas SMN CAP y capas OSINT:** parser CAP 1.2 / RSS con ray-casting de polígonos (`backend/smn_cap.py`) y observaciones GLM y cámaras públicas (`backend/osint_feeds.py`).
+6. **Hidro · Referencias regionales (INA Alerta A5):** nivel hidrométrico y lluvia horaria on-demand (`backend/hydro.py` + `Hydro.tsx`) para 3 estaciones del AMBA (`Río de la Plata · PNA`, `INA - Ezeiza`, `Arroyo Medrano · Tecnópolis`), con validación estricta de identidad/vigencia y tendencia en 1 h.
+7. **Audio híbrido opt-in:** alertas sonoras desactivadas por defecto (`vigia-dashboard/src/sound.ts` + `tests/sound.mjs`) que solo suenan ante alertas CAP verificadas o actividad eléctrica confirmada.
+8. **Feedback privado de beta y archivo histórico:** formulario en vivo (`POST /api/v1/feedback`) que guarda opinión + contexto de pronóstico en Neon con rate-limit por IP hasheada, más vista estática de archivo histórico (`/archivo-aep.html`).
 
 ---
 
@@ -32,10 +36,11 @@ Dashboard **open-source y transparente** de clima en vivo para el **AMBA** (`AMB
 Navegador (React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Leaflet)
    │
    ├── GET /api/v1/dashboard?zone=...   ──► Vercel Python Function (FastAPI: api/index.py -> backend/server.py)
-   ├── GET /health                             ├── Open-Meteo (ECMWF, GFS, ICON + PM2.5 + 6h)
-   ├── GET /api/v1/cron/snapshot (diario)      ├── Neon Postgres + pgvector (96.830+ ERA5/LIVE snapshots)
-   └── POST /api/v1/report-outcome (admin)     ├── SMN CAP/RSS + fallback honesto
-                                               └── Cámaras del AMBA + NOAA GOES-19 GLM
+   ├── GET /api/v1/hydro                       ├── Open-Meteo (ECMWF, GFS, ICON + PM2.5 + 6h)
+   ├── POST /api/v1/feedback                   ├── Neon Postgres + pgvector (96.842+ ERA5/LIVE snapshots)
+   ├── GET /health                             ├── SMN CAP/RSS + fallback honesto
+   ├── GET /api/v1/cron/snapshot (diario)      ├── INA Alerta A5 (hidrología) + Gemini Flash-Lite
+   └── POST /api/v1/report-outcome (admin)     └── Cámaras del AMBA + NOAA GOES-19 GLM
    │
    ├── Tiles mapa oscuro: OpenStreetMap
    ├── Radar precipitación: RainViewer API
@@ -53,19 +58,30 @@ VigIA/
 ├── api/
 │   └── index.py                  # Entrypoint FastAPI para Vercel Functions
 ├── backend/
-│   ├── server.py                 # API FastAPI, caché TTL 2m, /health, /cron/snapshot, /report-outcome
+│   ├── server.py                 # API FastAPI, caché TTL 90s, /health, /cron/snapshot, /report-outcome
+│   ├── hydro.py                  # Piloto INA Alerta A5 (3 estaciones AMBA con validación estricta)
+│   ├── lightning.py              # Lectura GOES-19 GLM (S3 NOAA + h5py, ventana 15 min)
+│   ├── feedback.py               # Feedback privado beta con rate-limit HMAC y schema idempotente
+│   ├── ai_analyst.py             # Análisis táctico con Gemini Flash-Lite + fallback a reglas locales
+│   ├── metar_live.py             # Observación en superficie NOAA METAR (SADM/SADP/SABE/SAEZ)
 │   ├── analog_engine.py          # Vectorización 16D + KNN exacto sobre Neon pgvector
 │   ├── smn_cap.py                # Parser CAP 1.2 / RSS con ray-casting y fallback honesto
 │   ├── osint_feeds.py            # Estado de cámaras y consulta a lightning.py
 │   ├── backfill_era5.py          # Script histórico para poblar ERA5 (2021–2026)
 │   ├── schema.sql                # Extensión vector, tablas weather_snapshots / event_outcomes, índice HNSW
 │   └── vector_scaler.json        # Medias, desvíos y pesos por zona para Z-score
+├── tests/                        # Unit tests Python (unittest) + tests/sound.mjs
 ├── vigia-dashboard/
 │   ├── public/favicon.svg        # Favicon VigIA
+│   ├── public/archivo-aep.html   # Archivo histórico estático de Aeroparque
 │   └── src/
 │       ├── App.tsx               # Header, sidebar IA/consenso, panel pronóstico 6h y variables críticas
+│       ├── sound.ts              # Audio híbrido opt-in con compuertas de verificación
 │       ├── components/TacticalMap.tsx  # Leaflet + RainViewer + NASA GIBS + Simulación + botón Vista 3D
 │       ├── components/Globe3DView.tsx  # Globo 3D nativo MapLibre GL (lazy-loaded)
+│       ├── components/Hydro.tsx        # Panel y marcadores INA Alerta A5
+│       ├── components/Feedback.tsx     # Modal de feedback beta y contactos
+│       ├── components/Controls.tsx     # Controles de audio y preferencias
 │       ├── data/liveFallback.ts  # Fallback directo a Open-Meteo
 │       ├── data/weatherSnapshot.ts     # Snapshot de respaldo local
 │       └── types/weather.ts      # Tipos TypeScript
@@ -84,7 +100,9 @@ VigIA/
 | Método | Ruta | Descripción |
 | :--- | :--- | :--- |
 | `GET` | `/health` | Estado de conexión a Neon, total de snapshots y zonas en caché. |
-| `GET` | `/api/v1/dashboard?zone=AMBA%20Oeste` | Payload completo (caché TTL 2 min; admite `?refresh=true`). |
+| `GET` | `/api/v1/dashboard?zone=AMBA%20Oeste` | Payload completo (caché TTL 90s; `s-maxage=90, stale-while-revalidate=30`). |
+| `GET` | `/api/v1/hydro` | Referencias regionales INA Alerta A5 (nivel/lluvia 24 h) con frescura acotada. |
+| `POST` | `/api/v1/feedback` | Guarda opinión de beta privada con contexto de pronóstico (bloqueado en previews). |
 | `GET` | `/api/v1/cron/snapshot` | Guarda snapshot real de las 4 zonas en Neon (protegido si existe `CRON_SECRET`). |
 | `POST` | `/api/v1/report-outcome` | Registra un impacto real en `event_outcomes` (exige header `X-Admin-Key` validado contra `REPORT_ADMIN_KEY`). |
 
@@ -92,7 +110,13 @@ El reporte requiere observed_at con zona horaria (por ejemplo, 2026-12-21T09:15:
 
 En suspension_predictions, source_type identifica observed_analogs, bootstrap_rules, insufficient_data o live_heuristic. probability_pct y lead_time_min son nulos hasta validar la calibración. severity sólo aplica a reglas en vivo. El cambio requiere actualizar frontend y backend juntos.
 
-Para ejecutar las pruebas locales desde la raíz, instalá requirements.txt y corré python -m unittest discover -s tests -v.
+Para ejecutar las pruebas locales desde la raíz:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+node tests/sound.mjs
+cd vigia-dashboard; npm run lint; npm run build
+```
 
 
 ---
@@ -135,8 +159,17 @@ npm run dev
 
 ---
 
-## Contribuir y Licencia
+## Sumate a colaborar
 
-- **Cómo colaborar:** revisá [CONTRIBUTING.md](CONTRIBUTING.md) (flujo por fork + PR y criterios para mantener el stack en `$0/mes`).
+VigIA es **open-source (MIT)** y se sostiene en infraestructura gratuita (**Vercel Hobby + Neon Free · $0/mes**). No necesitás acceso a las cuentas de producción para contribuir: hacé un fork, probá en local y mandá tu Pull Request.
+
+**En qué podés ayudar hoy:**
+- **Alertas oficiales SMN CAP:** conectar un feed CAP 1.2 estable y verificable en `backend/smn_cap.py` (sin inventar `"SIN ALERTAS"` cuando falla).
+- **Hidrología INA Alerta A5:** sumar nuevas estaciones/cuencas del AMBA en `backend/hydro.py` respetando la validación de metadatos y vigencia.
+- **Nuevas ciudades de Argentina:** agregar zonas y aeropuertos METAR cuidando el límite de 0,5 GB de Neon Free.
+- **Calibración, tests y accesibilidad:** sumar pruebas automatizadas, mejoras de teclado/mobile o análisis de eventos reales (`event_outcomes`).
+
+- **Guía paso a paso:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Tareas abiertas:** [github.com/Mad-Max8063/vigia/issues](https://github.com/Mad-Max8063/vigia/issues)
 - **Licencia:** distribuido bajo [licencia MIT](LICENSE). Podés usarlo, adaptarlo a tu ciudad o proyecto propio, y enviar mejoras.
 - **Desarrollado por:** [Max Devs Solutions](https://maxdevssolutions.com/)

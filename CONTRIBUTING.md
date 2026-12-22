@@ -39,10 +39,18 @@ npm run dev
 ## Reglas para mantener VigIA sostenible ($0/mes)
 
 - **Nunca commitees secretos:** `.env`, `.env.local`, claves ni connection strings.
-- **Dependencias livianas en runtime:** mantené `requirements.txt` mínimo (sin `pandas`/`numpy`, que van en `requirements-backfill.txt`) para que Vercel Functions siga compilando y arrancando rápido.
+- **Dependencias livianas en runtime:** mantené `requirements.txt` mínimo (hoy incluye `h5py` solo para leer GOES-19 GLM; evitá `pandas`/ML pesados, que van en `requirements-backfill.txt`) para que Vercel Functions siga compilando y arrancando rápido.
 - **Cuidar el almacenamiento de Neon Free (0,5 GB):** si proponés sumar nuevas zonas con backfill ERA5 masivo, documentá el peso estimado o limitá el rango (por ejemplo, 1–2 años o solo eventos relevantes).
-- **Respetar los headers de caché CDN:** `/api/v1/dashboard` usa `Cache-Control: public, s-maxage=120, stale-while-revalidate=60` para que Vercel absorba picos de tráfico sin saturar Open-Meteo ni Neon.
+- **Respetar los headers de caché CDN:** `/api/v1/dashboard` usa `Cache-Control: public, max-age=0, s-maxage=90, stale-while-revalidate=30, must-revalidate` para que Vercel absorba picos de tráfico sin saturar Open-Meteo ni Neon.
 - **Transparencia ante alertas:** nunca mostrar un falso `"SIN ALERTAS"` cuando el feed oficial del SMN no responde.
+
+## Verificar antes de abrir el PR
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+node tests/sound.mjs
+cd vigia-dashboard; npm run lint; npm run build
+```
 
 ## Ideas para primeros PRs
 
