@@ -94,6 +94,24 @@ def client_factory_from_handler(handler):
 
 
 class HydroTests(unittest.TestCase):
+    def test_level_comparison_at_generation(self):
+        for value, threshold, ts, expected in [
+            (3.299, 3.3, "14:50", "below"),
+            (3.3, 3.3, "14:50", "at_or_above"),
+            (3.4, 3.3, "14:50", "at_or_above"),
+            (3.4, 3.3, "13:59", "unknown"),
+            (3.4, None, "14:50", "unknown"),
+            (3.4, 3.2, "14:50", "unknown"),
+            (None, 3.3, "14:50", "unknown"),
+        ]:
+            with self.subTest(value=value, threshold=threshold, ts=ts):
+                raw = make_level_payload([level_obs(f"2026-12-22T{ts}:00Z", value)])
+                raw["estacion"]["nivel_alerta"] = threshold
+                result = hydro._build_station_result(hydro.STATIONS[0], raw, FIXED_NOW)
+                self.assertEqual(result["level_comparison_at_generation"], expected)
+        rain = hydro._build_station_result(hydro.STATIONS[1], None, FIXED_NOW)
+        self.assertNotIn("level_comparison_at_generation", rain)
+
     def setUp(self):
         hydro.reset_hydro_cache()
         self.client = TestClient(app)

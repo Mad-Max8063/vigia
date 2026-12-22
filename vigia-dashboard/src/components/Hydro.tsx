@@ -550,6 +550,10 @@ export function Hydro({ map, active }: { map: L.Map | null; active: boolean }) {
         </div>
 
         <div className="hydro-actions">
+          <a className="hydro-link" href="https://www.hidro.gov.ar/oceanografia/ServiciosAACB.asp?op=1"
+            target="_blank" rel="noopener noreferrer">
+            Avisos del Río de la Plata · SHN ↗
+          </a>
           {fetchError && (
             <button
               type="button"

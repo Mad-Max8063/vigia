@@ -275,12 +275,25 @@ def _station_base(spec: StationSpec) -> dict[str, Any]:
     }
 
 
+def _level_comparison(payload: dict[str, Any], latest: dict[str, Any], status: str) -> str:
+    """Comparación experimental al generar la respuesta, sin emitir avisos."""
+    if status != "fresh":
+        return "unknown"
+    threshold = payload["estacion"].get("nivel_alerta")
+    # Sólo el valor revisado para estación 85. Si cambia, requiere revisión.
+    if threshold != 3.3:
+        return "unknown"
+    return "at_or_above" if latest["value"] >= threshold else "below"
+
+
 def _build_station_result(
     spec: StationSpec,
     payload: Any | None,
     now_utc: datetime,
 ) -> dict[str, Any]:
     base = _station_base(spec)
+    if spec.series_id == 85:
+        base["level_comparison_at_generation"] = "unknown"
     observaciones = _validate_metadata(payload, spec)
     if observaciones is None:
         return {**base, "status": "unavailable", "latest": None, "series": []}
@@ -296,6 +309,8 @@ def _build_station_result(
     status: Literal["fresh", "stale"] = (
         "fresh" if age <= timedelta(minutes=spec.max_age_minutes) else "stale"
     )
+    if spec.series_id == 85:
+        base["level_comparison_at_generation"] = _level_comparison(payload, latest, status)
     return {
         **base,
         "status": status,
