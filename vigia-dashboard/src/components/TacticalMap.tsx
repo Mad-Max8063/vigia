@@ -1,3 +1,4 @@
+import { play } from '../sound';
 import L from 'leaflet';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type {
@@ -38,6 +39,8 @@ interface TacticalMapProps {
   layers: MapLayers;
   windDirection: string;
   windSpeedKmh: number;
+  onHistory: (value: boolean) => void;
+  nowMs: number;
   forecastOffsetHours: number;
   onForecastOffsetChange: (hours: number) => void;
   forecastNext6h?: HourlyForecastPoint[];
@@ -94,8 +97,8 @@ function formatFrameLabel(
   return (
     date.toLocaleTimeString('es-AR', {
       hour: '2-digit',
-      minute: '2-digit',
-    }) + ' hs'
+      minute: '2-digit', hourCycle: 'h23', timeZone: 'America/Argentina/Buenos_Aires',
+    }) + ' ART'
   );
 }
 
@@ -133,7 +136,7 @@ export function TacticalMap({
   forecastOffsetHours,
   onForecastOffsetChange,
   forecastNext6h = [],
-  refreshNonce = 0,
+  refreshNonce = 0, onHistory, nowMs,
 }: TacticalMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -151,11 +154,11 @@ export function TacticalMap({
 
   const [activeLayers, setActiveLayers] = useState<LayerToggleState>({
     radar_live: layers.radar_live.active,
-    clouds: true,
+    clouds: false,
     simulation: false,
     lightning: true,
-    air_quality_smoke: layers.air_quality_smoke.active,
-    public_cameras: true,
+    air_quality_smoke: false,
+    public_cameras: false,
   });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedCam = layers.public_cameras.pins.find((pin) => pin.id === selectedId);
@@ -165,10 +168,10 @@ export function TacticalMap({
     offline: 'Fuera de horario o sin señal', unverified: 'Señal sin verificar',
   };
   const localTime = (stamp: string) => new Date(stamp).toLocaleTimeString('es-AR', {
-    hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/Argentina/Buenos_Aires',
   });
-  const fresh = glm.end && Date.now() - Date.parse(glm.end) < 7 * 60_000;
-  const showFlashes = Boolean(activeLayers.lightning && fresh && !activeLayers.simulation);
+  const fresh = glm.end && nowMs >= Date.parse(glm.end) && nowMs - Date.parse(glm.end) < 7 * 60_000;
+
   const [radarHost, setRadarHost] = useState<string>(
     'https://tilecache.rainviewer.com'
   );
@@ -178,6 +181,9 @@ export function TacticalMap({
   );
   const [frameIndex, setFrameIndex] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const history = isPlaying || (activeLayers.radar_live && frameIndex < radarFrames.length - 1);
+  useEffect(() => { onHistory(history); }, [history, onHistory]);
+  const showFlashes = Boolean(activeLayers.lightning && fresh && !activeLayers.simulation && !history);
   const [is3DOpen, setIs3DOpen] = useState<boolean>(false);
   const [cloudRefreshEpoch, setCloudRefreshEpoch] = useState<number>(() =>
     Math.floor(Date.now() / (10 * 60 * 1000))
@@ -604,7 +610,7 @@ export function TacticalMap({
     }
 
     // Capa Humo / PM2.5
-    if (activeLayers.air_quality_smoke) {
+    if (activeLayers.air_quality_smoke && !activeLayers.simulation) {
       const pm = layers.air_quality_smoke.pm25;
       const smokeColor =
         pm > 35 ? '#F97316' : pm > 20 ? '#F59E0B' : '#10B981';
@@ -674,7 +680,7 @@ export function TacticalMap({
     }
 
     // Pins de cámaras públicas
-    if (activeLayers.public_cameras) {
+    if (activeLayers.public_cameras && !activeLayers.simulation) {
       for (const cam of layers.public_cameras.pins) {
         const dotColor = cam.status === 'live_reported' ? '#10B981'
           : cam.status === 'player' ? '#38BDF8' : '#94A3B8';
@@ -703,6 +709,7 @@ export function TacticalMap({
     activeLayers.lightning,
     activeLayers.air_quality_smoke,
     activeLayers.public_cameras,
+    activeLayers.simulation,
     showFlashes,
     glm.points,
     layers.air_quality_smoke.pm25,
@@ -723,6 +730,11 @@ export function TacticalMap({
   }
 
   function toggleLayer(key: keyof LayerToggleState) {
+    void play('layer');
+    if (key === 'radar_live') {
+      setIsPlaying(false);
+      setFrameIndex(Math.max(0, radarFrames.length - 1));
+    }
     if (key === 'simulation') {
       if (activeLayers.simulation) {
         exitSimulation();
@@ -756,7 +768,11 @@ export function TacticalMap({
   }
 
   return (
-    <section className="relative flex min-h-[430px] flex-col overflow-hidden rounded-2xl border border-[#1E293B] bg-[#111827] lg:min-h-[520px]">
+    <section className="cartography relative flex min-h-[430px] flex-col overflow-hidden rounded-2xl border border-[#1E293B] bg-[#111827] lg:min-h-[520px]">
+      <div className="map-mode">
+        <button aria-pressed={!activeLayers.simulation && !history} onClick={()=>{exitSimulation(); setFrameIndex(Math.max(0,radarFrames.length-1))}}>{history && !activeLayers.simulation ? 'Volver al vivo' : 'En vivo'}</button>
+        <button aria-pressed={activeLayers.simulation} onClick={()=>{if(!activeLayers.simulation) toggleLayer('simulation')}}>Simulación ilustrativa</button>
+      </div>
       {/* Viewport del Mapa Leaflet Real + Radar RainViewer */}
       <div className="relative flex-1 bg-[#090E1A]">
         <div
@@ -790,8 +806,8 @@ export function TacticalMap({
 
         {/* Toolbar flotante de capas + Vista 3D */}
         <div className="pointer-events-none absolute top-3 right-3 left-3 z-[500] flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 p-1.5 backdrop-blur-md">
-            {LAYER_META.map(({ key, label, activeClass }) => {
+          <div className="layer-row pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1E293B] bg-[#0B1120]/85 p-1.5 backdrop-blur-md">
+            {LAYER_META.filter(l => l.key !== 'simulation').map(({ key, label, activeClass }) => {
               const isOn =
                 (key === 'radar_live' || key === 'clouds') &&
                 activeLayers.simulation
@@ -801,6 +817,8 @@ export function TacticalMap({
                 <button
                   key={key}
                   type="button"
+                  aria-pressed={isOn && !activeLayers.simulation}
+                  disabled={activeLayers.simulation}
                   onClick={() => toggleLayer(key)}
                   className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition sm:py-1 ${
                     isOn
@@ -815,7 +833,7 @@ export function TacticalMap({
 
             <button
               type="button"
-              onClick={() => setIs3DOpen(true)}
+              disabled={activeLayers.simulation} onClick={() => setIs3DOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/10 px-2.5 py-1.5 text-[11px] font-bold text-[#38BDF8] transition hover:bg-[#38BDF8]/20 sm:py-1"
               title="Abrir globo 3D nativo con satélite, nubes GOES-East y radar en vivo"
             >
@@ -871,12 +889,12 @@ export function TacticalMap({
             <p className="mt-1 text-slate-400">
               NOAA GOES-19 GLM {glm.start && glm.end && '· ' + localTime(glm.start) + '–' + localTime(glm.end) + ' ART'}
               {' · '}Detecciones ópticas, incluso dentro de las nubes.
-              {activeLayers.simulation && ' Puntos ocultos durante la simulación.'}
+              {(activeLayers.simulation || history) && ' Detecciones actuales ocultas en esta vista.'}
               {fresh && glm.flashes != null && glm.flashes > glm.points.length && ' Mapa limitado a 250 puntos.'}
             </p>
           </div>
         )}
-        {activeLayers.public_cameras && (
+        {activeLayers.public_cameras && !activeLayers.simulation && (
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <strong>Cámaras del AMBA</strong>
@@ -957,7 +975,7 @@ export function TacticalMap({
           max={Math.max(0, radarFrames.length - 1)}
           step={1}
           value={Math.min(frameIndex, Math.max(0, radarFrames.length - 1))}
-          disabled={!radarFrames.length}
+          disabled={!radarFrames.length || activeLayers.simulation || !activeLayers.radar_live}
           onChange={(e) => {
             setIsPlaying(false);
             onForecastOffsetChange(0);
@@ -972,13 +990,15 @@ export function TacticalMap({
             : formatFrameLabel(radarFrames, frameIndex)}
         </span>
 
+        {!activeLayers.simulation && <span className="text-xs">{history ? 'Historial · ART' : 'Radar · ART'}</span>}
         {/* Switch Tiempo Real / Adelantar proyección */}
-        <div className="flex items-center gap-1 border-l border-[#1E293B] pl-2.5">
-          {[0, 1, 2, 3, 4, 5].map((h) => {
+        <div className="flex flex-wrap items-center gap-1">
+          {activeLayers.simulation && [0, 1, 2, 3, 4, 5].map((h) => {
             const active = forecastOffsetHours === h;
             return (
               <button
                 key={h}
+                aria-pressed={active}
                 type="button"
                 onClick={() => {
                   setIsPlaying(false);
@@ -1000,7 +1020,7 @@ export function TacticalMap({
                     : `Adelantar proyección estimada +${h} hora${h > 1 ? 's' : ''}`
                 }
               >
-                {h === 0 ? 'LIVE' : `+${h}h`}
+                {h === 0 ? 'Salir' : `+${h}h`}
               </button>
             );
           })}

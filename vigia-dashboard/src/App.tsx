@@ -1,3 +1,5 @@
+import { Controls } from './components/Controls';
+import { monitor, play, silence } from './sound';
 import { Contacts, Feedback } from './components/Feedback';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TacticalMap } from './components/TacticalMap';
@@ -63,7 +65,7 @@ function formatObservedTime(iso: string): string {
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleTimeString('es-AR', {
     hour: '2-digit',
-    minute: '2-digit',
+    minute: '2-digit', hourCycle: 'h23', timeZone: 'America/Argentina/Buenos_Aires',
   });
 }
 
@@ -166,6 +168,21 @@ export function App() {
   const [forecastOffsetHours, setForecastOffsetHours] = useState<number>(0);
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [simulation, setSimulation] = useState(0);
+  const [history, setHistory] = useState(false);
+  const [checkSound] = useState(monitor);
+  useEffect(() => {
+    const reset = () => { silence(); checkSound(null, Date.now()); };
+    document.addEventListener('visibilitychange', reset);
+    return () => document.removeEventListener('visibilitychange', reset);
+  }, [checkSound]);
+  useEffect(() => {
+    const live = status === 'live' && !simulation && !history && !document.hidden &&
+      dashboard?.zone.name === selectedZone;
+    const cue = checkSound(live ? dashboard : null, Date.now());
+    if (cue) void play(cue);
+  }, [dashboard, status, simulation, history, selectedZone, checkSound]);
+
   const lastFetchedMsRef = useRef<number>(0);
   const activeControllerRef = useRef<AbortController | null>(null);
 
@@ -305,7 +322,8 @@ export function App() {
     critical_variables: vars,
   } = dashboard;
 
-  const isUnverifiedSmn = alert.source === 'fallback';
+  const isUnverifiedSmn = alert.source !== 'smn_cap' ||
+    (alert.level !== 'green' && (!alert.expires_at || alert.expires_at * 1000 <= nowMs));
   const alertStyle = isUnverifiedSmn
     ? {
         pill: 'border-[#94A3B8]/45 bg-[#94A3B8]/10 text-[#CBD5E1] hover:bg-[#94A3B8]/18',
@@ -439,55 +457,29 @@ export function App() {
     : 'Motor táctico';
 
   return (
-    <div className="min-h-screen px-4 py-4 sm:px-6 lg:px-7">
+    <div className="monitor">
       <div className="mx-auto max-w-[1440px] space-y-4">
-        <aside className="rounded-xl border border-sky-400/30 bg-sky-950/40 px-4 py-2 text-sm text-slate-200">
-          <strong className="text-sky-300">VigIA está en fase beta.</strong>{' '}
-          La información es orientativa. La falta de datos no descarta riesgos. Consultá las{' '}
-          <a className="text-sky-300 underline" href="https://www.smn.gob.ar/alertas" target="_blank" rel="noopener noreferrer">alertas oficiales del SMN</a>.
-        </aside>
-        {/* 1. Top Navigation Header */}
-        <header className="flex flex-col gap-3 rounded-2xl border border-[#1E293B] bg-[#111827] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-          {/* Izquierda: Logo + Selector de zona */}
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <svg
-                viewBox="0 0 28 28"
-                className="h-7 w-7 text-[#38BDF8]"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M4.5 15A9.5 9.5 0 0 1 23.5 15"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M8.5 16A5.5 5.5 0 0 1 19.5 16"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeOpacity="0.6"
-                />
-                <circle cx="14" cy="17.5" r="2.6" fill="#38BDF8" />
-              </svg>
-              <span className="text-xl font-extrabold tracking-tight text-[#F8FAFC]">
-                Vig<span className="text-[#38BDF8]">IA</span>
-              </span>
-            </div>
-
-            <span className="hidden h-5 w-px bg-[#1E293B] sm:inline-block" />
-
+        <header className="mast">
+          <div className="identity">
+            <div className="brand"><img src="/favicon.svg" width="40" height="40" alt="" />VigIA</div>
+            <span className="eyebrow">Observatorio del AMBA</span>
+          </div>
+          <Controls />
+        </header>
+        <div className="notice"><b>VigIA está en fase beta.</b> Información orientativa. La falta de datos no descarta riesgos. <a href="https://www.smn.gob.ar/alertas" target="_blank" rel="noopener noreferrer">Alertas oficiales del SMN ↗</a></div>
+        <nav className="readings" aria-label="Zona y estado">
+          <div>
             <label className="sr-only" htmlFor="zone-select">
               Zona monitoreada
             </label>
             <select
               id="zone-select"
               value={selectedZone}
-              onChange={(event) =>
-                setSelectedZone(event.target.value as ZoneName)
-              }
+              onChange={(event) => {
+                setSimulation(0); setHistory(false); setForecastOffsetHours(0);
+                setSelectedZone(event.target.value as ZoneName);
+                void play('zone');
+              }}
               className="rounded-xl border border-[#1E293B] bg-[#0B1120] px-3 py-1.5 text-sm font-medium text-[#F8FAFC] outline-none transition hover:border-[#334155] focus:border-[#38BDF8]"
             >
               {zone.available_zones.map((zoneOption) => (
@@ -500,11 +492,11 @@ export function App() {
 
           {/* Centro: Badge de Alerta SMN CAP (clickeable directo al SMN oficial) */}
           <a
-            href={smnAlertUrl}
+            data-unverified={isUnverifiedSmn} href={smnAlertUrl}
             target="_blank"
             rel="noopener noreferrer"
             className={`inline-flex items-center gap-2 self-start rounded-full border px-3.5 py-1.5 text-xs font-semibold transition lg:self-center ${alertStyle.pill}`}
-            title={alert.summary}
+            title={isUnverifiedSmn ? 'Consultar alertas oficiales' : alert.summary}
           >
             <span className="relative flex h-2 w-2">
               <span
@@ -514,10 +506,10 @@ export function App() {
                 className={`relative inline-flex h-2 w-2 rounded-full ${alertStyle.dot}`}
               />
             </span>
-            <span className="tracking-wide">{alert.label}</span>
+            <span className="tracking-wide">{isUnverifiedSmn ? 'SMN NO VERIFICADO' : alert.label}</span>
             <span className="opacity-50">·</span>
-            <span className="text-[#F8FAFC]/90">{alert.title}</span>
-            {!isUnverifiedSmn && (
+            <span className="text-[#F8FAFC]/90">{isUnverifiedSmn ? 'Consultar SMN' : alert.title}</span>
+            {!isUnverifiedSmn && alert.valid_until && (
               <>
                 <span className="hidden opacity-50 sm:inline">·</span>
                 <span className="hidden font-mono-tabular font-normal text-[#F8FAFC]/75 sm:inline">
@@ -536,14 +528,14 @@ export function App() {
               }`}
               title={`Última lectura: ${zone.observed_at}`}
             >
-              Act.: {relativeUpdatedLabel} ({formatObservedTime(zone.observed_at)})
+              {formatObservedTime(zone.observed_at)} ART · {relativeUpdatedLabel}
             </span>
             <button
               type="button"
               onClick={handleManualRefresh}
               disabled={isRefreshing}
               className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#334155] bg-[#0B1120] px-2.5 py-0.5 text-[11px] font-semibold text-[#F8FAFC] transition hover:border-[#38BDF8]/60 hover:text-[#38BDF8] disabled:opacity-60"
-              title="Forzar actualización en vivo de modelos, METAR y radar"
+              title="Consultar la última lectura disponible"
             >
               <span
                 className={isRefreshing ? 'inline-block animate-spin' : ''}
@@ -580,7 +572,7 @@ export function App() {
                       : 'Fallback'}
             </span>
           </div>
-        </header>
+        </nav>
 
         {/* 2 & 3. Main Area (~65% Mapa Táctico | ~35% Sidebar Derecho) */}
         <main className="grid gap-4 lg:grid-cols-[minmax(0,1.85fr)_minmax(340px,1fr)]">
@@ -590,73 +582,79 @@ export function App() {
             layers={layers}
             windDirection={vars.estimated_gusts.direction}
             windSpeedKmh={vars.estimated_gusts.value}
-            forecastOffsetHours={forecastOffsetHours}
-            onForecastOffsetChange={setForecastOffsetHours}
+            forecastOffsetHours={simulation}
+            onHistory={setHistory}
+            nowMs={nowMs}
+            onForecastOffsetChange={setSimulation}
             forecastNext6h={forecast6h}
             refreshNonce={refreshNonce}
           />
 
           <aside className="flex flex-col gap-4">
-            {/* Módulo A: Impacto por actividad */}
-            <section className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-bold text-[#F8FAFC]">
-                    Impacto por actividad
-                  </h2>
-                  <p className="text-[11px] text-[#94A3B8]">
-                    Indicadores experimentales · Sin probabilidades calibradas
-                  </p>
-                </div>
-                <span className="font-mono-tabular rounded-md border border-[#1E293B] bg-[#0B1120] px-2 py-0.5 text-[10px] font-medium text-[#38BDF8]">
-                  {predictions.some((p) => p.source_type === 'live_heuristic') ? 'Reglas' : 'Análogos'}
+            <section className="station">
+              <div className="eyebrow">01 / {metar ? 'Observación METAR' : 'Modelo meteorológico'}</div>
+              <h1>{zone.name}</h1>
+              <div className="measure">
+                {metar?.temp_c != null && <b>{metar.temp_c.toLocaleString('es-AR')}°C</b>}
+                <span>{metar?.wx_label || liveObs?.current_wmo_label || 'Sin observación local'}</span>
+              </div>
+              <p>{liveObs?.nowcast_peak_label && <>Próximas 2 h · {liveObs.nowcast_peak_label}</>}</p>
+          {(metar || liveObs) && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[#1E293B] bg-[#0B1120]/80 px-3 py-2 text-[11px]">
+              {metar && (
+                <span
+                  className="inline-flex flex-wrap items-center gap-1.5 text-[#CBD5E1]"
+                  title={metar.raw_metar}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      metar.has_thunderstorm
+                        ? 'bg-[#EF4444]'
+                        : metar.is_raining
+                          ? 'bg-[#F97316]'
+                          : 'bg-[#10B981]'
+                    }`}
+                  />
+                  <strong className="text-[#F8FAFC]">
+                    METAR {metar.station_name}:
+                  </strong>
+                  <span>{metar.wx_label}</span>
+                  {metar.temp_c !== null && (
+                    <span className="font-mono-tabular text-[#94A3B8]">
+                      · {metar.temp_c}°C
+                    </span>
+                  )}
+                  {metar.pressure_hpa !== null && (
+                    <span className="font-mono-tabular text-[#94A3B8]">
+                      · {metar.pressure_hpa} hPa
+                    </span>
+                  )}
+                  {metar.report_time && (
+                    <span className="font-mono-tabular text-[#64748B]">
+                      ({formatObservedTime(metar.report_time)} hs)
+                    </span>
+                  )}
                 </span>
-              </div>
-
-              <div className="space-y-2.5">
-                {predictions.map((item) => {
-                  const st = item.severity ? ALERT_BADGE[item.severity] : {
-                    text: 'text-slate-300', borderLeft: 'border-l-slate-500',
-                  };
-                  const source = {
-                    live_heuristic: 'Regla meteorológica actual',
-                    observed_analogs: 'Reportes observados',
-                    bootstrap_rules: 'Umbrales históricos simulados',
-                    insufficient_data: 'Sin reportes verificables',
-                  }[item.source_type];
-                  return (
-                    <article
-                      key={item.id}
-                      className={`rounded-xl border border-[#1E293B] border-l-[3px] bg-[#0B1120]/70 p-3 ${st.borderLeft}`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-semibold leading-snug text-[#F8FAFC]">
-                            {item.activity}
-                          </h3>
-                          <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-                            {source}
-                          </p>
-                          <p className="mt-1 text-[11px] text-[#64748B]">
-                            {item.evidence}
-                          </p>
-                        </div>
-                        <div className="max-w-24 text-right">
-                          <p
-                            className={`text-xs font-bold leading-snug ${st.text}`}
-                          >
-                            {item.severity
-                              ? {green: 'Bajo', yellow: 'Medio', orange: 'Alto', red: 'Muy alto'}[item.severity]
-                              : item.label}
-                          </p>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
+              )}
+              {liveObs && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium ${
+                    liveObs.nowcast_has_storm
+                      ? 'border-[#EF4444]/45 bg-[#EF4444]/10 text-[#FCA5A5]'
+                      : liveObs.nowcast_has_rain
+                        ? 'border-[#F59E0B]/45 bg-[#F59E0B]/10 text-[#FCD34D]'
+                        : 'border-[#1E293B] bg-[#111827] text-[#94A3B8]'
+                  }`}
+                >
+                  Nowcast 15m: {liveObs.nowcast_peak_label}
+                  {liveObs.nowcast_rain_2h_mm > 0
+                    ? ` (${liveObs.nowcast_rain_2h_mm} mm / 2h)`
+                    : ''}
+                </span>
+              )}
+            </div>
+          )}
             </section>
-
             {/* Módulo B: Acuerdo actual · lluvia y ráfagas */}
             <section className="flex-1 rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
               <div className="flex items-center justify-between gap-3">
@@ -719,7 +717,7 @@ export function App() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-[#F8FAFC]">
-                  Análisis IA · Pronóstico Táctico (próximas 6h)
+                  Pronóstico por hora
                 </h2>
                 <span
                   className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono-tabular text-[10px] font-semibold ${
@@ -749,67 +747,16 @@ export function App() {
                 className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-[#10B981]/45 bg-[#10B981]/10 px-3 py-1.5 text-xs font-semibold text-[#10B981] transition hover:bg-[#10B981]/20 sm:self-center"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
-                Volver al tiempo real
+                Ver hora actual
               </button>
             )}
           </div>
 
-          {(metar || liveObs) && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[#1E293B] bg-[#0B1120]/80 px-3 py-2 text-[11px]">
-              {metar && (
-                <span
-                  className="inline-flex flex-wrap items-center gap-1.5 text-[#CBD5E1]"
-                  title={metar.raw_metar}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      metar.has_thunderstorm
-                        ? 'bg-[#EF4444]'
-                        : metar.is_raining
-                          ? 'bg-[#F97316]'
-                          : 'bg-[#10B981]'
-                    }`}
-                  />
-                  <strong className="text-[#F8FAFC]">
-                    METAR {metar.station_name}:
-                  </strong>
-                  <span>{metar.wx_label}</span>
-                  {metar.temp_c !== null && (
-                    <span className="font-mono-tabular text-[#94A3B8]">
-                      · {metar.temp_c}°C
-                    </span>
-                  )}
-                  {metar.pressure_hpa !== null && (
-                    <span className="font-mono-tabular text-[#94A3B8]">
-                      · {metar.pressure_hpa} hPa
-                    </span>
-                  )}
-                  {metar.report_time && (
-                    <span className="font-mono-tabular text-[#64748B]">
-                      ({formatObservedTime(metar.report_time)} hs)
-                    </span>
-                  )}
-                </span>
-              )}
-              {liveObs && (
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium ${
-                    liveObs.nowcast_has_storm
-                      ? 'border-[#EF4444]/45 bg-[#EF4444]/10 text-[#FCA5A5]'
-                      : liveObs.nowcast_has_rain
-                        ? 'border-[#F59E0B]/45 bg-[#F59E0B]/10 text-[#FCD34D]'
-                        : 'border-[#1E293B] bg-[#111827] text-[#94A3B8]'
-                  }`}
-                >
-                  Nowcast 15m: {liveObs.nowcast_peak_label}
-                  {liveObs.nowcast_rain_2h_mm > 0
-                    ? ` (${liveObs.nowcast_rain_2h_mm} mm / 2h)`
-                    : ''}
-                </span>
-              )}
-            </div>
+          {forecast6h[forecastOffsetHours] && (
+            <p className="forecast-detail" aria-live="polite">
+              {forecast6h[forecastOffsetHours].label} · {forecast6h[forecastOffsetHours].weather_label} · Lluvia {forecast6h[forecastOffsetHours].rain_mm} mm · Ráfagas {forecast6h[forecastOffsetHours].gusts_kmh} km/h
+            </p>
           )}
-
           {forecast6h.length > 0 && (
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
               {forecast6h.map((pt, idx) => {
@@ -822,6 +769,7 @@ export function App() {
                 return (
                   <button
                     key={pt.time}
+                    aria-pressed={isSelected}
                     type="button"
                     onClick={() =>
                       setForecastOffsetHours(idx)
@@ -958,6 +906,67 @@ export function App() {
           </article>
         </section>
 
+            {/* Módulo A: Impacto por actividad · Experimental */}
+            <section className="rounded-2xl border border-[#1E293B] bg-[#111827] p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#F8FAFC]">
+                    Impacto por actividad · Experimental
+                  </h2>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    Indicadores experimentales · Sin probabilidades calibradas
+                  </p>
+                </div>
+                <span className="font-mono-tabular rounded-md border border-[#1E293B] bg-[#0B1120] px-2 py-0.5 text-[10px] font-medium text-[#38BDF8]">
+                  {predictions.some((p) => p.source_type === 'live_heuristic') ? 'Reglas' : 'Análogos'}
+                </span>
+              </div>
+
+              <div className="grid gap-3 lg:grid-cols-3">
+                {predictions.map((item) => {
+                  const st = item.severity ? ALERT_BADGE[item.severity] : {
+                    text: 'text-slate-300', borderLeft: 'border-l-slate-500',
+                  };
+                  const source = {
+                    live_heuristic: 'Regla meteorológica actual',
+                    observed_analogs: 'Reportes observados',
+                    bootstrap_rules: 'Umbrales históricos simulados',
+                    insufficient_data: 'Sin reportes verificables',
+                  }[item.source_type];
+                  return (
+                    <article
+                      key={item.id}
+                      className={`rounded-xl border border-[#1E293B] border-l-[3px] bg-[#0B1120]/70 p-3 ${st.borderLeft}`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold leading-snug text-[#F8FAFC]">
+                            {item.activity}
+                          </h3>
+                          <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                            {source}
+                          </p>
+                          <p className="mt-1 text-[11px] text-[#64748B]">
+                            {item.evidence}
+                          </p>
+                        </div>
+                        <div className="max-w-24 text-right">
+                          <p
+                            className={`text-xs font-bold leading-snug ${st.text}`}
+                          >
+                            {item.severity
+                              ? {green: 'Bajo', yellow: 'Medio', orange: 'Alto', red: 'Muy alto'}[item.severity]
+                              : item.label}
+                          </p>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+
+        <div className="archive-link"><a href="/archivo-aep.html">Archivo de Aeroparque · 41 destellos del 21 dic 2026 ↗</a></div>
         <footer className="flex flex-col items-center justify-between gap-2 border-t border-[#1E293B] pt-4 pb-2 text-xs text-[#64748B] sm:flex-row">
           <p>
             Desarrollado por{' '}

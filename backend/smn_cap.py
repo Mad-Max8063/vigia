@@ -94,6 +94,14 @@ def _format_valid_until(expires_iso: Optional[str]) -> str:
         return ""
 
 
+def _stamp(value):
+    try:
+        date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return date.timestamp() if date.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
 def _parse_cap_xml(xml_text: str) -> List[Dict[str, Any]]:
     """Extrae alertas CAP desde un XML directo o un feed RSS/Atom que las envuelva."""
     alerts: List[Dict[str, Any]] = []
@@ -103,10 +111,23 @@ def _parse_cap_xml(xml_text: str) -> List[Dict[str, Any]]:
     if not any(_strip_ns(node.tag) == "info" for node in root.iter()):
         raise ET.ParseError("No embedded CAP information")
 
+    parents = {child: parent for parent in root.iter() for child in parent}
     for elem in root.iter():
         if _strip_ns(elem.tag) != "info":
             continue
 
+        parent = parents[elem]
+        meta = {_strip_ns(n.tag): (n.text or "").strip() for n in parent}
+        fields = {_strip_ns(n.tag): (n.text or "").strip() for n in elem}
+        issued = _stamp(meta.get("sent", ""))
+        begins = _stamp(fields.get("onset") or fields.get("effective") or meta.get("sent", ""))
+        ends = _stamp(fields.get("expires", ""))
+        if (_strip_ns(parent.tag) != "alert" or meta.get("status") != "Actual"
+                or meta.get("msgType") not in ("Alert", "Update")
+                or meta.get("scope") != "Public" or not meta.get("identifier")
+                or not issued or not begins or not ends
+                or not max(issued, begins) <= time.time() < ends):
+            raise ET.ParseError("Unverified CAP metadata or validity")
         event = ""
         headline = ""
         description = ""
@@ -139,6 +160,9 @@ def _parse_cap_xml(xml_text: str) -> List[Dict[str, Any]]:
             raise ET.ParseError("Missing CAP coverage")
         if level != "green":
             alerts.append({
+                "identifier": meta["identifier"],
+                "issued_at": issued,
+                "expires_at": ends,
                 "level": level,
                 "label": LEVEL_LABELS[level],
                 "title": event or headline or "Alerta meteorológica",
@@ -190,6 +214,8 @@ async def get_alert_for_coord(
         alerts = await fetch_active_cap_alerts(client)
         feed_ok = _CACHE["timestamp"] > 0
 
+    if any(a.get("expires_at", 0) <= time.time() for a in alerts):
+        alerts, feed_ok = [], False
     matching = [
         a for a in alerts
         if any(_point_in_polygon(lat, lon, poly) for poly in a["polygons"])
@@ -198,6 +224,9 @@ async def get_alert_for_coord(
     if matching:
         top = max(matching, key=lambda x: LEVEL_RANK.get(x["level"], 0))
         return {
+            "identifier": top["identifier"],
+            "issued_at": top["issued_at"],
+            "expires_at": top["expires_at"],
             "level": top["level"],
             "label": top["label"],
             "title": top["title"],

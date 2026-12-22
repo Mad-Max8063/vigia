@@ -18,6 +18,9 @@ export interface ZoneInfo {
 }
 
 export interface SmnCapAlert {
+  identifier?: string;
+  issued_at?: number;
+  expires_at?: number;
   level: AlertLevel;
   label: string;
   title: string;

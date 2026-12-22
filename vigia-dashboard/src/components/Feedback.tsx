@@ -1,3 +1,4 @@
+import { play } from '../sound';
 import { useRef, useState, type FormEvent } from 'react';
 import type { WeatherDashboardData } from '../types/weather';
 
@@ -48,13 +49,13 @@ export function Feedback({dashboard, direct, endpoint}: {dashboard: WeatherDashb
       if (response.status === 429) setError('Alcanzaste el límite de envíos. Probá más tarde.');
       else if (response.status === 403) setError('Este Preview es de solo lectura.');
       else if (response.status === 422) setError('Revisá los datos y el correo antes de volver a enviar.');
-      else if (response.ok && (await response.json()).saved) setDone(true);
+      else if (response.ok && (await response.json()).saved) { setDone(true); void play('feedback'); }
       else throw Error();
     } catch { setError('No pudimos confirmar el envío. Reintentá o escribinos por WhatsApp.'); }
     finally { setBusy(false); }
   }
   return <>
-    <button type="button" aria-haspopup="dialog" className="fixed right-4 bottom-4 z-[1100] flex items-center gap-2 rounded-full bg-sky-300 px-4 py-3 text-sm font-bold text-slate-950 shadow-lg hover:bg-sky-200"
+    <button type="button" aria-haspopup="dialog" className="opinion fixed right-4 bottom-4 z-[1000] flex items-center gap-2 rounded-full bg-sky-300 px-4 py-3 text-sm font-bold text-slate-950 shadow-lg hover:bg-sky-200"
       onClick={() => {
         setSnapshot({dashboard, direct, id: crypto.randomUUID()});
         setDone(false); setRating(0); setError('');
