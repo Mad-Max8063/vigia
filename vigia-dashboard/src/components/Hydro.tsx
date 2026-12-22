@@ -35,6 +35,7 @@ interface HydroStation {
   max_age_minutes: number;
   latest: HydroPoint | null;
   series: HydroPoint[];
+  hourly_delta_cm?: number | null;
   source: HydroSource;
 }
 
@@ -81,6 +82,25 @@ const REFERENCE_STATIONS: HydroStation[] = [
       url: INA_HOME_URL,
       credit: 'INA',
       credit_full: 'Instituto Nacional del Agua (RHN)',
+    },
+  },
+  {
+    id: 36837,
+    station_id: 7237,
+    variable: 'level',
+    variable_label: 'Nivel del reservorio',
+    name: 'Arroyo Medrano · Tecnópolis',
+    coords: [-34.561111, -58.507778],
+    unit: 'm',
+    status: 'unavailable',
+    max_age_minutes: 60,
+    latest: null,
+    series: [],
+    source: {
+      name: 'INA Alerta A5',
+      url: INA_HOME_URL,
+      credit: 'RHN - SAT',
+      credit_full: 'RHN - SAT (vía INA)',
     },
   },
 ];
@@ -542,7 +562,7 @@ export function Hydro({ map, active }: { map: L.Map | null; active: boolean }) {
         <div>
           <div className="hydro-title-row">
             <h3 className="hydro-title">Hidro · Referencias regionales</h3>
-            <span className="hydro-tag">2 estaciones · últimas 24 h</span>
+            <span className="hydro-tag">{stations.length} estaciones · últimas 24 h</span>
           </div>
           <p className="hydro-disclaimer">
             Estas mediciones no indican si hay agua en tu calle ni reemplazan las alertas oficiales.
@@ -632,6 +652,14 @@ export function Hydro({ map, active }: { map: L.Map | null; active: boolean }) {
                 )}
               </div>
 
+              {station.variable === 'level' && station.status === 'fresh' && (
+                <p className="hydro-trend">
+                  {station.hourly_delta_cm == null ? 'Sin serie completa para comparar 1 h' :
+                    station.hourly_delta_cm === 0 ? 'Sin cambio neto en 1 h' :
+                    <>{station.hourly_delta_cm > 0 ? '↗ Subió' : '↘ Bajó'}{' '}
+                      {Math.abs(station.hourly_delta_cm).toLocaleString('es-AR', { maximumFractionDigits: 1 })} cm en 1 h</>}
+                </p>
+              )}
               <HydroSeriesChart
                 station={station}
                 generatedAt={payload?.generated_at ?? null}

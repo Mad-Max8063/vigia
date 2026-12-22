@@ -358,3 +358,8 @@
     min-height: 44px;
   }
 }
+
+.hydro-trend {
+  color: var(--accent);
+  font: 12px var(--font-mono);
+}

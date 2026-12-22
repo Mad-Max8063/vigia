@@ -1,7 +1,7 @@
 """Piloto hidrometeorológico bajo demanda (INA Alerta A5).
 
 Módulo aislado: sin parámetros de usuario, sin DB, sin IA, sin cron, sin alertas ni sonidos.
-Consulta en paralelo únicamente dos series fijas de referencia regional (85 y 33347).
+Consulta en paralelo únicamente tres series fijas de referencia regional (85, 33347 y 36837).
 """
 
 from __future__ import annotations
@@ -83,6 +83,15 @@ STATIONS: tuple[StationSpec, ...] = (
         expected_duration=timedelta(hours=1),
         credit="INA",
         credit_full="Instituto Nacional del Agua (RHN)",
+    ),
+    StationSpec(
+        series_id=36837, station_id=7237, var_id=2, unit_id=11,
+        unit_abrev="m", unit_name="metros",
+        name="Arroyo Medrano · Tecnópolis",
+        variable="level", variable_label="Nivel del reservorio",
+        coords=(-34.5611111111111, -58.5077777777778),
+        max_age_minutes=60, allow_negative=True, expected_duration=timedelta(0),
+        credit="RHN - SAT", credit_full="RHN - SAT (vía INA)",
     ),
 )
 
@@ -271,6 +280,23 @@ def _station_base(spec: StationSpec) -> dict[str, Any]:
     }
 
 
+def hourly_delta_cm(series: list[dict[str, Any]], status: str) -> float | None:
+    """Cambio neto en la serie validada, ordenada y sin duplicados."""
+    if status != "fresh" or not series:
+        return None
+    last = series[-1]
+    previous = datetime.fromisoformat(last["end"].replace("Z", "+00:00"))
+    target = previous - timedelta(hours=1)
+    for point in reversed(series[:-1]):
+        current = datetime.fromisoformat(point["end"].replace("Z", "+00:00"))
+        if current < target or not timedelta(0) < previous - current <= timedelta(minutes=15):
+            return None
+        if current == target:
+            return round((last["value"] - point["value"]) * 100, 1) or 0.0
+        previous = current
+    return None
+
+
 def _level_comparison(payload: dict[str, Any], latest: dict[str, Any], status: str) -> str:
     """Comparación experimental al generar la respuesta, sin emitir avisos."""
     if status != "fresh":
@@ -305,6 +331,8 @@ def _build_station_result(
     status: Literal["fresh", "stale"] = (
         "fresh" if age <= timedelta(minutes=spec.max_age_minutes) else "stale"
     )
+    if spec.variable == "level":
+        base["hourly_delta_cm"] = hourly_delta_cm(series, status)
     if spec.series_id == 85:
         base["level_comparison_at_generation"] = _level_comparison(payload, latest, status)
     return {

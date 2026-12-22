@@ -113,6 +113,16 @@ class HydroTests(unittest.TestCase):
         rain = hydro._build_station_result(hydro.STATIONS[1], None, FIXED_NOW)
         self.assertNotIn("level_comparison_at_generation", rain)
 
+    def test_hourly_trends(self):
+        points = [{"end": (FIXED_NOW - timedelta(minutes=i)).isoformat(), "value": 1}
+                  for i in (60, 45, 30, 15, 0)]
+        for value, expected in [(1, 0), (1.125, 12.5), (0.77, -23)]:
+            points[-1]["value"] = value
+            self.assertEqual(hydro.hourly_delta_cm(points, "fresh"), expected)
+        self.assertIsNone(hydro.hourly_delta_cm(points, "stale"))
+        for invalid in [[], points[1:], points[:2]+points[3:], points[:2]+points[1:]]:
+            self.assertIsNone(hydro.hourly_delta_cm(invalid, "fresh"))
+
     def setUp(self):
         hydro.reset_hydro_cache()
         self.client = TestClient(app)
@@ -125,6 +135,9 @@ class HydroTests(unittest.TestCase):
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen_requests.append(request)
+            if request.url.path.endswith("/36837"):
+                obs = level_obs("2026-12-22T14:45:00Z", 0.04, series_id=36837)
+                return httpx.Response(200, json=make_level_payload([obs], id=36837, estacion={"id": 7237}))
             if request.url.path.endswith("/85"):
                 data = make_level_payload([
                     level_obs("2026-12-22T14:30:00.000Z", 0.614),
@@ -151,9 +164,9 @@ class HydroTests(unittest.TestCase):
         self.assertIn("s-maxage=900", resp.headers.get("cache-control", ""))
 
         # Verifica exactamente las dos consultas upstream en UTC ISO Z últimas 24h
-        self.assertEqual(len(seen_requests), 2)
+        self.assertEqual(len(seen_requests), 3)
         paths = sorted(r.url.path for r in seen_requests)
-        self.assertEqual(paths, ["/a5/obs/puntual/series/33347", "/a5/obs/puntual/series/85"])
+        self.assertEqual(paths, ["/a5/obs/puntual/series/33347", "/a5/obs/puntual/series/36837", "/a5/obs/puntual/series/85"])
         for req in seen_requests:
             self.assertEqual(req.url.host, "alerta.ina.gob.ar")
             self.assertEqual(req.url.params.get("format"), "json")
@@ -163,7 +176,7 @@ class HydroTests(unittest.TestCase):
         body = resp.json()
         self.assertEqual(body["generated_at"], "2026-12-22T15:00:00Z")
         stations = {s["id"]: s for s in body["stations"]}
-        self.assertEqual(set(stations.keys()), {85, 33347})
+        self.assertEqual(set(stations.keys()), {85, 33347, 36837})
 
         ba = stations[85]
         self.assertEqual(ba["status"], "fresh")
@@ -200,6 +213,9 @@ class HydroTests(unittest.TestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             nonlocal calls
             calls += 1
+            if request.url.path.endswith("/36837"):
+                obs = level_obs("2026-12-22T14:45:00Z", 0.04, series_id=36837)
+                return httpx.Response(200, json=make_level_payload([obs], id=36837, estacion={"id": 7237}))
             if request.url.path.endswith("/85"):
                 return httpx.Response(200, json=make_level_payload([level_obs("2026-12-22T14:45:00Z", 0.5)]))
             return httpx.Response(200, json=make_rain_payload([rain_obs("2026-12-22T13:00:00Z", "2026-12-22T14:00:00Z", 0)]))
@@ -214,18 +230,18 @@ class HydroTests(unittest.TestCase):
             r1 = self.client.get(URL)
             self.assertEqual(r1.status_code, 200)
             self.assertNotIn("level_comparison_at_generation", r1.text)
-            self.assertEqual(calls, 2)
+            self.assertEqual(calls, 3)
 
             clock[0] += 899.0
             r2 = self.client.get(URL)
             self.assertEqual(r2.status_code, 200)
             self.assertIn("s-maxage=1,", r2.headers["cache-control"])
-            self.assertEqual(calls, 2)
+            self.assertEqual(calls, 3)
 
             clock[0] += 2.0
             r3 = self.client.get(URL)
             self.assertEqual(r3.status_code, 200)
-            self.assertEqual(calls, 4)
+            self.assertEqual(calls, 6)
 
     def test_filters_invalid_values_dates_future_periods_and_deduplicates(self):
         def handler(request: httpx.Request) -> httpx.Response:
