@@ -24,10 +24,6 @@ INA_A5_HOME_URL = "https://alerta.ina.gob.ar/a5/"
 CACHE_TTL_SECONDS = 900
 UPSTREAM_TIMEOUT_SECONDS = 6.0
 LOOKBACK_HOURS = 24
-CACHE_CONTROL_HEADER = (
-    f"public, max-age=0, s-maxage={CACHE_TTL_SECONDS}, "
-    "stale-while-revalidate=60, must-revalidate"
-)
 REFERENCE_NOTICE = (
     "Referencias regionales hidrométricas y pluviométricas. "
     "No indican anegamiento en calle ni reemplazan alertas oficiales."
@@ -383,17 +379,39 @@ async def fetch_hydro_payload() -> dict[str, Any]:
     }
 
 
+def _remaining_ttl(payload: dict[str, Any], elapsed: float) -> int:
+    ttl = CACHE_TTL_SECONDS - elapsed
+    now = _utc_now()
+    for station in payload["stations"]:
+        if station["status"] == "unavailable":
+            return 0
+        if station["status"] == "fresh":
+            end = _parse_aware_utc(station["latest"]["end"])
+            if end is None:
+                return 0
+            ttl = min(ttl, station["max_age_minutes"] * 60 - (now - end).total_seconds())
+    return max(0, int(ttl))
+
+
 @router.get("/api/v1/hydro")
 async def get_hydro(response: Response) -> dict[str, Any]:
     global _HYDRO_CACHE
-    response.headers["Cache-Control"] = CACHE_CONTROL_HEADER
-
-    now_mono = time.monotonic()
+    ttl = 0
     if _HYDRO_CACHE is not None:
-        cached_at, cached_payload = _HYDRO_CACHE
-        if (now_mono - cached_at) < CACHE_TTL_SECONDS:
-            return cached_payload
+        cached_at, payload = _HYDRO_CACHE
+        ttl = _remaining_ttl(payload, time.monotonic() - cached_at)
+    if not ttl:
+        payload = await fetch_hydro_payload()
+        ttl = _remaining_ttl(payload, 0)
+        _HYDRO_CACHE = (time.monotonic(), payload) if ttl else None
 
-    payload = await fetch_hydro_payload()
-    _HYDRO_CACHE = (time.monotonic(), payload)
-    return payload
+    response.headers["Cache-Control"] = (
+        f"public, max-age=0, s-maxage={ttl}, must-revalidate" if ttl else "no-store"
+    )
+    # El resultado experimental nunca se expone por HTTP.
+    public = []
+    for station in payload["stations"]:
+        item = station.copy()
+        item.pop("level_comparison_at_generation", None)
+        public.append(item)
+    return {**payload, "stations": public}

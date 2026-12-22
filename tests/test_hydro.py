@@ -96,6 +96,7 @@ def client_factory_from_handler(handler):
 class HydroTests(unittest.TestCase):
     def test_level_comparison_at_generation(self):
         for value, threshold, ts, expected in [
+            (3.3, 3.3, "14:00", "at_or_above"),
             (3.299, 3.3, "14:50", "below"),
             (3.3, 3.3, "14:50", "at_or_above"),
             (3.4, 3.3, "14:50", "at_or_above"),
@@ -212,11 +213,13 @@ class HydroTests(unittest.TestCase):
         ):
             r1 = self.client.get(URL)
             self.assertEqual(r1.status_code, 200)
+            self.assertNotIn("level_comparison_at_generation", r1.text)
             self.assertEqual(calls, 2)
 
             clock[0] += 899.0
             r2 = self.client.get(URL)
             self.assertEqual(r2.status_code, 200)
+            self.assertIn("s-maxage=1,", r2.headers["cache-control"])
             self.assertEqual(calls, 2)
 
             clock[0] += 2.0
