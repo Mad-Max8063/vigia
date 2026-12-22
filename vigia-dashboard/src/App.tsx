@@ -286,7 +286,7 @@ export function App() {
   if (!dashboard || status === 'loading' || status === 'fallback') {
     return (
       <main className="grid min-h-screen place-content-center gap-4 bg-[#0B1120] p-6 text-center text-white" role="status">
-        <h1 className="text-xl font-bold">VigIA · {selectedZone}</h1>
+        <h1 className="text-xl font-bold">VigIA beta · {selectedZone}</h1>
         {isRefreshing || status === 'loading' ? 'Consultando datos…' : (
           <>
             <p>Sin conexión a las fuentes. Alertas sin verificar.</p>
@@ -443,6 +443,11 @@ export function App() {
   return (
     <div className="min-h-screen px-4 py-4 sm:px-6 lg:px-7">
       <div className="mx-auto max-w-[1440px] space-y-4">
+        <aside className="rounded-xl border border-sky-400/30 bg-sky-950/40 px-4 py-2 text-sm text-slate-200">
+          <strong className="text-sky-300">VigIA está en fase beta.</strong>{' '}
+          La información es orientativa. La falta de datos no descarta riesgos. Consultá las{' '}
+          <a className="text-sky-300 underline" href="https://www.smn.gob.ar/alertas" target="_blank" rel="noopener noreferrer">alertas oficiales del SMN</a>.
+        </aside>
         {/* 1. Top Navigation Header */}
         <header className="flex flex-col gap-3 rounded-2xl border border-[#1E293B] bg-[#111827] px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
           {/* Izquierda: Logo + Selector de zona */}
