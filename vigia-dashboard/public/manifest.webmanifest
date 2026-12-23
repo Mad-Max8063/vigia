@@ -1,0 +1,17 @@
+{
+  "name": "VigIA · Observatorio del clima AMBA",
+  "short_name": "VigIA",
+  "description": "Monitor open-source de clima en vivo para el AMBA: radar RainViewer, rayos GOES-19, nubes GOES-East, hidrología INA A5, Globo 3D, consenso multimodelo e IA.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07171A",
+  "theme_color": "#0B1120",
+  "lang": "es-AR",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
