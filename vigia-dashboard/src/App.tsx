@@ -60,6 +60,27 @@ const AGREEMENT_LABEL: Record<AgreementLevel, { text: string; dot: string }> = {
 
 type FetchStatus = 'loading' | 'live' | 'live-direct' | 'fallback';
 
+const SMN_URL_PATTERN = /((?:https?:\/\/)?(?:www\.)?smn\.gob\.ar\/alertas)/gi;
+
+function renderWithSmnLinks(text: string) {
+  const parts = text.split(SMN_URL_PATTERN);
+  return parts.map((part, idx) =>
+    /^(?:https?:\/\/)?(?:www\.)?smn\.gob\.ar\/alertas$/i.test(part) ? (
+      <a
+        key={`${idx}-${part}`}
+        href="https://www.smn.gob.ar/alertas"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline decoration-current/60 underline-offset-2 transition hover:text-[#F8FAFC]"
+      >
+        {part}
+      </a>
+    ) : (
+      part
+    )
+  );
+}
+
 function formatObservedTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -735,9 +756,11 @@ export function App() {
                   {aiBadgeLabel}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-[#94A3B8]">{activeSummary}</p>
+              <p className="mt-1 text-xs text-[#94A3B8]">
+                {renderWithSmnLinks(activeSummary)}
+              </p>
               <p className="mt-1 text-xs font-medium text-[#38BDF8]">
-                {activeRecommendation}
+                {renderWithSmnLinks(activeRecommendation)}
               </p>
             </div>
 
