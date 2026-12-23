@@ -83,11 +83,32 @@ export function Globe3DView({
     };
   }, [onClose]);
 
-  // Inicializar globo 3D de MapLibre GL
+  const initialConfigRef = useRef({
+    lat,
+    lon,
+    zoneName,
+    radarTileUrl,
+    cloudTileUrl,
+    cameras,
+    initialShowClouds,
+    initialShowRadar,
+  });
+
+  // Inicializar globo 3D de MapLibre GL una sola vez al abrir el modal
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container) return;
     let cancelled = false;
+    const {
+      lat,
+      lon,
+      zoneName,
+      radarTileUrl,
+      cloudTileUrl,
+      cameras,
+      initialShowClouds,
+      initialShowRadar,
+    } = initialConfigRef.current;
 
     const sources: Record<string, maplibregl.SourceSpecification> = {
       'esri-sat': {
@@ -327,8 +348,11 @@ export function Globe3DView({
     );
 
     let flyTimeout = 0;
+    let userInteracted = false;
     map.on('load', () => {
+      if (userInteracted || cancelled) return;
       flyTimeout = window.setTimeout(() => {
+        if (userInteracted || cancelled) return;
         map.flyTo({
           center: [lon, lat],
           zoom: 8.6,
@@ -340,7 +364,11 @@ export function Globe3DView({
       }, 750);
     });
 
-    const stopOrbitOnInteract = () => setIsOrbiting(false);
+    const stopOrbitOnInteract = () => {
+      userInteracted = true;
+      window.clearTimeout(flyTimeout);
+      setIsOrbiting(false);
+    };
     map.on('mousedown', stopOrbitOnInteract);
     map.on('touchstart', stopOrbitOnInteract);
     map.on('wheel', stopOrbitOnInteract);
@@ -354,7 +382,7 @@ export function Globe3DView({
       map.remove();
       mapRef.current = null;
     };
-  }, [lat, lon, zoneName, radarTileUrl, cloudTileUrl, cameras, initialShowClouds, initialShowRadar]);
+  }, []);
 
   // Sincronizar toggles de capas sin reconstruir el globo
   useEffect(() => {
