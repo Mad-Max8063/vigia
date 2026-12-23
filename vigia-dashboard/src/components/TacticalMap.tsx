@@ -313,16 +313,16 @@ export function TacticalMap({
   const [prevForecastOffset, setPrevForecastOffset] = useState(forecastOffsetHours);
   if (prevForecastOffset !== forecastOffsetHours) {
     setPrevForecastOffset(forecastOffsetHours);
-    setIsPlaying(false);
-    setActiveLayers((prev) =>
-      forecastOffsetHours === 0
-        ? prev.simulation
-          ? { ...prev, simulation: false }
-          : prev
-        : prev.simulation
-          ? prev
-          : { ...prev, simulation: true }
-    );
+    if (forecastOffsetHours === 0) {
+      setIsPlaying(false);
+      setActiveLayers((prev) =>
+        prev.simulation ? { ...prev, simulation: false } : prev
+      );
+    } else {
+      setActiveLayers((prev) =>
+        prev.simulation ? prev : { ...prev, simulation: true }
+      );
+    }
   }
 
   // Actualizar objetivos del simulador sin reiniciar ni hacer saltar el canvas cuando Play avanza +1h..+6h
@@ -541,6 +541,22 @@ export function TacticalMap({
     }, 900);
     return () => window.clearInterval(timer);
   }, [isPlaying, activeLayers.simulation, activeLayers.radar_live, radarFrames.length]);
+
+  const forecastOffsetRef = useRef(forecastOffsetHours);
+  useEffect(() => {
+    forecastOffsetRef.current = forecastOffsetHours;
+  }, [forecastOffsetHours]);
+
+  useEffect(() => {
+    if (!isPlaying || !activeLayers.simulation) return;
+    const maxHour = Math.max(1, Math.min(5, forecastNext6h.length ? forecastNext6h.length - 1 : 5));
+    const timer = window.setInterval(() => {
+      const current = forecastOffsetRef.current;
+      const next = current >= 1 && current < maxHour ? current + 1 : 1;
+      onForecastOffsetChange(next);
+    }, 2200);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, activeLayers.simulation, forecastNext6h.length, onForecastOffsetChange]);
 
   // Actualizar capa de nubes satelitales reales GOES-East IR (NASA GIBS, gratis sin API key)
   useEffect(() => {
@@ -957,23 +973,34 @@ export function TacticalMap({
         <button
           type="button"
           onClick={() => {
+            if (activeLayers.simulation && !isPlaying && forecastOffsetHours === 0) {
+              onForecastOffsetChange(1);
+            }
             setIsPlaying(!isPlaying);
           }}
-          disabled={activeLayers.simulation || !activeLayers.radar_live || radarFrames.length < 2}
+          disabled={!activeLayers.simulation && (!activeLayers.radar_live || radarFrames.length < 2)}
           className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition sm:h-7 sm:w-7 ${
             isPlaying
               ? 'border-[#A855F7]/70 bg-[#A855F7]/20 text-[#E9D5FF]'
               : 'border-[#38BDF8]/40 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20'
           }`}
           aria-label={
-            isPlaying
-              ? 'Pausar radar'
-              : 'Reproducir historial de radar'
+            activeLayers.simulation
+              ? isPlaying
+                ? 'Pausar simulación'
+                : 'Reproducir simulación'
+              : isPlaying
+                ? 'Pausar radar'
+                : 'Reproducir historial de radar'
           }
           title={
-            isPlaying
-              ? 'Pausar radar'
-              : 'Reproducir historial de radar'
+            activeLayers.simulation
+              ? isPlaying
+                ? 'Pausar simulación'
+                : 'Reproducir simulación'
+              : isPlaying
+                ? 'Pausar radar'
+                : 'Reproducir historial de radar'
           }
         >
           {isPlaying ? (
