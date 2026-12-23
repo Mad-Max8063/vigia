@@ -16,6 +16,6 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname === '/health') return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/audio/') || url.pathname === '/health') return;
   event.respondWith(fetch(request));
 });

@@ -14,31 +14,43 @@ export let mode:Mode=saved==='alerts'||saved==='full'?saved:'off'
 export let volume=Math.max(0,Math.min(100,Number(pref('volume')??35)))
 let ctx: AudioContext | undefined
 let current: AudioBufferSourceNode | undefined
+let fallbackAudio: HTMLAudioElement | undefined
 let gain: GainNode | undefined
 let sequence=0
 let lockedUntil=0
 const clips=new Map<Cue,Promise<AudioBuffer>>()
+function getAudioContextCtor(): typeof AudioContext | undefined {
+  if(typeof window==='undefined')return undefined
+  return window.AudioContext ?? (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext
+}
 export function silence(){
   sequence++
   current?.stop()
   current=undefined
+  fallbackAudio?.pause()
+  fallbackAudio=undefined
   lockedUntil=0
 }
 export function setVolume(n:number){
   volume=n
   save('volume',String(n))
   if(gain)gain.gain.value=n/100
+  if(fallbackAudio)fallbackAudio.volume=n/100
 }
-export function unlock(){
-  if(mode==='off' || !window.AudioContext)return
-  ctx??=new AudioContext()
-  if(ctx.state==='suspended')void ctx.resume().catch(()=>{})
+export async function unlock(){
+  if(mode==='off')return
+  const AudioCtx=getAudioContextCtor()
+  if(!AudioCtx)return
+  ctx??=new AudioCtx()
+  if(ctx.state!=='running'){
+    try{await ctx.resume()}catch{/* wait for user gesture */}
+  }
 }
 export function setMode(next:Mode){
   silence()
   mode=next
   save('sound',next)
-  unlock()
+  void unlock()
 }
 export async function play(cue:Cue){
   const alert=['yellow','orange','red'].includes(cue)
@@ -47,20 +59,36 @@ export async function play(cue:Cue){
   if(alert)lockedUntil=Date.now()+1500
   const ticket=++sequence
   try{
-    unlock()
+    await unlock()
     const ac=ctx
-    if(!ac)return
-    if(!clips.has(cue))clips.set(cue,fetch('/audio/'+cue+'.wav').then(r=>r.arrayBuffer()).then(b=>ac.decodeAudioData(b)))
-    const buffer=await clips.get(cue)
-    if(!buffer||ticket!==sequence||document.hidden||ac.state!=='running')return
-    current?.stop()
-    current=ac.createBufferSource()
-    gain=ac.createGain()
-    gain.gain.value=volume/100
-    current.buffer=buffer
-    current.connect(gain).connect(ac.destination)
-    current.start()
+    if(ac && ac.state==='running'){
+      if(!clips.has(cue)){
+        clips.set(cue,fetch('/audio/'+cue+'.wav').then(r=>{
+          if(!r.ok)throw new Error('HTTP '+r.status)
+          return r.arrayBuffer()
+        }).then(b=>ac.decodeAudioData(b)))
+      }
+      const buffer=await clips.get(cue)
+      if(!buffer||ticket!==sequence||document.hidden||ac.state!=='running')return
+      current?.stop()
+      fallbackAudio?.pause()
+      fallbackAudio=undefined
+      current=ac.createBufferSource()
+      gain=ac.createGain()
+      gain.gain.value=volume/100
+      current.buffer=buffer
+      current.connect(gain).connect(ac.destination)
+      current.start()
+      return
+    }
   }catch{ clips.delete(cue) }
+  if(typeof Audio!=='undefined' && ticket===sequence && !document.hidden){
+    fallbackAudio?.pause()
+    const el=new Audio('/audio/'+cue+'.wav')
+    el.volume=volume/100
+    fallbackAudio=el
+    await el.play().catch(()=>{})
+  }
 }
 
 export function monitor(){

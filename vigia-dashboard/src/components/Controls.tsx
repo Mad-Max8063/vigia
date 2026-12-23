@@ -34,9 +34,15 @@ export function Controls(){
     save('theme',day?'day':'night')
   },[day])
   useEffect(()=>{
-    window.addEventListener('pointerdown',unlock)
-    window.addEventListener('keydown',unlock)
-    return ()=>{window.removeEventListener('pointerdown',unlock);window.removeEventListener('keydown',unlock)}
+    const onGesture=()=>{void unlock()}
+    window.addEventListener('pointerdown',onGesture)
+    window.addEventListener('touchstart',onGesture,{passive:true})
+    window.addEventListener('keydown',onGesture)
+    return ()=>{
+      window.removeEventListener('pointerdown',onGesture)
+      window.removeEventListener('touchstart',onGesture)
+      window.removeEventListener('keydown',onGesture)
+    }
   },[])
   useEffect(()=>{
     const onBeforeInstall=(e:Event)=>{
